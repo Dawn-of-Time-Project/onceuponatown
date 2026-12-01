@@ -26,6 +26,7 @@ Your own villages have been greatly improved and now give you much more control.
 - The Mine is now unlocked at era 2 with fewer resources, while the larger Open Mine moves to era 3.
 - The Merchant Shop can now be upgraded, and the trade bonuses of all your Markets and Merchant Shops stack together.
 - The Market is now a signature building, and several building structures have been updated.
+- Autonomous villages now alternate between house variants, so their homes look less repetitive.
 - Buildings now produce their resources continuously instead of delivering them in bursts.
 - Destroying a Town Anchor now removes the village and its villagers, but the buildings stay in the world.
 ### Villagers
@@ -33,6 +34,7 @@ Your own villages have been greatly improved and now give you much more control.
 - Builders can now climb ladders, and you can help them reach a difficult spot by placing blocks or ladders.
 - Villagers now gather at meal spots to eat and need a free bed to sleep at night.
 - Lumberjacks now replant every kind of sapling, including modded ones.
+- The colored trail showing where builders are working is now disabled by default.
 ### Datapacks
 - Every datapack is now its own culture, which means it has to provide all of its own files.
 - Jobs are now fully data driven, so you can create a new job of an existing type with a single json file.

@@ -2,6 +2,7 @@ package org.dawnoftime.onceuponatown.tick;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
 import org.dawnoftime.onceuponatown.Constants;
 import org.dawnoftime.onceuponatown.datapack.BuildingDataHandler;
 import org.dawnoftime.onceuponatown.datapack.EraTransitionDataHandler;
@@ -15,6 +16,7 @@ import org.dawnoftime.onceuponatown.town.QueueEntry;
 import org.dawnoftime.onceuponatown.town.Town;
 import org.dawnoftime.onceuponatown.town.TownLogEntry;
 
+import java.util.Comparator;
 import java.util.List;
 
 public class EraManager {
@@ -185,7 +187,7 @@ public class EraManager {
         }
 
         // Case 3: slot empty -- pick and inject a housing building.
-        String defId = pickResidentBuilding(town, deficit);
+        String defId = pickResidentBuilding(town, deficit, level.random);
         if (defId == null) return;
 
         BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
@@ -214,18 +216,38 @@ public class EraManager {
     // Only buildings with category "buildings" (houses) are eligible -- prevents
     // production buildings that happen to have residents>0 from being injected here.
     // Exact match or smallest overshoot is preferred; undershoots rank below overshoots.
-    private static String pickResidentBuilding(Town town, int deficit) {
-        return BuildingDataHandler.getAll(town.getCultureNamespace()).stream()
+    // Among equally suited houses, the least present one is picked, at random on a tie.
+    private static String pickResidentBuilding(Town town, int deficit, RandomSource random) {
+        List<BuildingDef> eligible = BuildingDataHandler.getAll(town.getCultureNamespace()).stream()
             .filter(def -> def.residents > 0)
             .filter(def -> "buildings".equals(def.category))
             .filter(def -> meetsStructuralPrereqs(town, def.id))
-            .min(java.util.Comparator.comparingInt(def -> {
+            .toList();
+
+        Comparator<BuildingDef> preference = Comparator
+            .<BuildingDef>comparingInt(def -> {
                 int r = def.residents;
                 if (r >= deficit) return r - deficit;
                 return (deficit - r) + 1000;
-            }))
-            .map(def -> def.id)
-            .orElse(null);
+            })
+            .thenComparingLong(def -> countCopies(town, def.id));
+
+        BuildingDef best = eligible.stream().min(preference).orElse(null);
+        if (best == null) return null;
+
+        List<BuildingDef> ties = eligible.stream()
+            .filter(def -> preference.compare(def, best) == 0)
+            .toList();
+        return ties.get(random.nextInt(ties.size())).id;
+    }
+
+    // Counts the copies of a building standing in the village or waiting in the construction queue.
+    private static long countCopies(Town town, String defId) {
+        long placed = town.getBuildings().stream().filter(b -> b.defId.equals(defId)).count();
+        long queued = town.getConstructionQueue().stream()
+            .filter(e -> e instanceof QueueEntry.NewBuild nb && nb.defId().equals(defId))
+            .count();
+        return placed + queued;
     }
 
     // Slot U: keeps up to one locked upgrade entry per builder in the queue at a time.
