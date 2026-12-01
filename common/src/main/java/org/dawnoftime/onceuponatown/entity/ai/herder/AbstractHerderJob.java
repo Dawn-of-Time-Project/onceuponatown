@@ -8,10 +8,10 @@ import net.minecraft.world.phys.AABB;
 import org.dawnoftime.onceuponatown.entity.Npc;
 import org.dawnoftime.onceuponatown.entity.ai.AbstractNpcJob;
 import org.dawnoftime.onceuponatown.entity.ai.ActivityDef;
-import org.dawnoftime.onceuponatown.entity.ai.shared.BuildingEntryNav;
-import org.dawnoftime.onceuponatown.entity.ai.shared.GoToPosition;
 import org.dawnoftime.onceuponatown.entity.ai.shared.*;
-import org.dawnoftime.onceuponatown.tick.HerderJobController;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.dawnoftime.onceuponatown.entity.ai.work.WorkOrder;
 import org.dawnoftime.onceuponatown.town.PlacedBuilding;
 import org.dawnoftime.onceuponatown.town.Town;
 
@@ -23,11 +23,13 @@ import java.util.UUID;
 public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & HerderConfig>
         extends AbstractNpcJob {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(AbstractHerderJob.class);
+    private static final int APPROACH_TIMEOUT_TICKS = 1200;
+    private static final double ANIMAL_RETARGET_DIST_SQ = 4.0;
+
     protected enum WorkState { ENTERING_BUILDING, APPROACHING_ANIMAL, PERFORMING_ACTION }
 
     protected WorkState workState = WorkState.ENTERING_BUILDING;
-
-    private PlacedBuilding assignedBuilding = null;
 
     protected List<UUID> animalWorkList = new ArrayList<>();
     protected int animalCursor = 0;
@@ -35,8 +37,9 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
     private int actionDelayTarget = 0;
     protected UUID currentAnimalId = null;
     private PlacedBuilding currentBuilding = null;
-    private BuildingEntryNav entryNav = null;
-    private GoToPosition animalNav = null;
+    private EntryThenTargetNav entryNav = null;
+    private NavOrder animalNav = null;
+    private int approachTicks = 0;
 
     protected AbstractHerderJob(Npc npc) {
         super(npc);
@@ -44,7 +47,8 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
 
     protected abstract C getConfig();
 
-    protected abstract List<UUID> scanBuilding(ServerLevel level, PlacedBuilding building, C cfg);
+    // Called when an order arrives, before the walk starts: the job reads the mode and takes its tool.
+    protected abstract void onHerdOrder(WorkOrder.Herd order, C cfg);
 
     protected abstract boolean isAnimalReady(@Nullable Entity entity);
 
@@ -57,16 +61,6 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
             building.bb.minX(), building.bb.minY(), building.bb.minZ(),
             building.bb.maxX() + 1, building.bb.maxY() + 1, building.bb.maxZ() + 1
         );
-    }
-
-    @Override
-    public long getAssignedBuildingId() {
-        return assignedBuilding != null ? assignedBuilding.worldPos.asLong() : -1L;
-    }
-
-    @Override
-    protected void dispatchFromController(ServerLevel level, Town town) {
-        HerderJobController.dispatchForNpc(this, town, level);
     }
 
     @Override
@@ -91,44 +85,26 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
     }
 
     @Override
-    protected void onControllerAssignSecondary(ActivityDef def, PlacedBuilding building, ServerLevel level, Town town) {
-        activityController.startWith(town, npc, def, building);
-    }
-
-    @Override
-    protected void onControllerAssignMain(PlacedBuilding building, ServerLevel level, Town town) {
-        assignedBuilding = building;
+    protected void startOrder(WorkOrder order, ServerLevel level, Town town) {
+        WorkOrder.Herd herd = (WorkOrder.Herd) order;
         C cfg = getConfig();
-        if (cfg == null) return;
-        List<UUID> candidates = scanBuilding(level, building, cfg);
-        if (candidates.isEmpty()) { onMainWorkComplete(level, town); return; }
-        animalWorkList = candidates;
+        onHerdOrder(herd, cfg);
+        animalWorkList = new ArrayList<>(herd.animals());
         animalCursor = 0;
-        currentBuilding = building;
-        entryNav = new BuildingEntryNav(npc, BuildingEntryNav.resolveEntryPos(level, building), cfg.getWalkSpeed());
+        currentBuilding = herd.building();
+        entryNav = new EntryThenTargetNav(
+            NavOrder.exact(npc, BuildingEntryNav.resolveEntryPos(level, herd.building()), cfg.getWalkSpeed(), "herder_building_entry"),
+            () -> null);
         workState = WorkState.ENTERING_BUILDING;
     }
 
     @Override
-    public final void tick() {
-        if (!(npc.level() instanceof ServerLevel level)) return;
-        C cfg = getConfig();
-        if (cfg == null) return;
-        Town town = findTown(level, npc);
-        if (town == null) return;
+    protected SleepConfig tickConfig() { return getConfig(); }
 
-        tickSharedPreamble(level, town, cfg);
-
-        switch (baseState) {
-            case SLEEPING  -> tickSleepingBase(level, town, cfg);
-            case EATING    -> tickEatingBase(level, town);
-            case SECONDARY -> tickSecondaryBase(level, town, cfg);
-            case WANDER    -> maybeWander();
-            case MAIN      -> tickMain(level, town, cfg);
-        }
-    }
-
-    private void tickMain(ServerLevel level, Town town, C cfg) {
+    @Override
+    @SuppressWarnings("unchecked")
+    protected void tickMain(ServerLevel level, Town town, SleepConfig sleepCfg) {
+        C cfg = (C) sleepCfg;
         switch (workState) {
             case ENTERING_BUILDING  -> tickEnteringBuilding(level, town, cfg);
             case APPROACHING_ANIMAL -> tickApproachingAnimal(level, town, cfg);
@@ -137,7 +113,12 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
     }
 
     private void tickEnteringBuilding(ServerLevel level, Town town, C cfg) {
-        if (!entryNav.tick()) return;
+        EntryThenTargetNav.State s = entryNav.tick();
+        if (s == EntryThenTargetNav.State.PENDING) return;
+        if (s == EntryThenTargetNav.State.BLOCKED) {
+            onMainWorkComplete(level, town);
+            return;
+        }
         entryNav = null;
         currentBuilding = null;
         startNextAnimal(level, town, cfg);
@@ -150,7 +131,8 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
             if (isAnimalReady(entity)) {
                 currentAnimalId = id;
                 BlockPos animalBlock = BlockPos.containing(entity.getX(), entity.getY(), entity.getZ());
-                animalNav = new GoToPosition(npc, animalBlock, cfg.getWalkSpeed());
+                animalNav = NavOrder.chase(npc, animalBlock, cfg.getWalkSpeed(), cfg.getWorkReach(), "herder_animal");
+                approachTicks = 0;
                 workState = WorkState.APPROACHING_ANIMAL;
                 return;
             }
@@ -160,15 +142,14 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
         onMainWorkComplete(level, town);
     }
 
-    private void onMainWorkComplete(ServerLevel level, Town town) {
-        assignedBuilding = null;
+    @Override
+    protected void clearMainWork() {
         animalWorkList.clear();
         animalCursor = 0;
         currentAnimalId = null;
         currentBuilding = null;
         entryNav = null;
         animalNav = null;
-        HerderJobController.dispatchForNpc(this, town, level);
     }
 
     private void tickApproachingAnimal(ServerLevel level, Town town, C cfg) {
@@ -182,6 +163,7 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
 
         double r = cfg.getWorkReach();
         if (npc.distanceToSqr(entity.position()) <= r * r) {
+            npc.cancelNavOrder();
             npc.getNavigation().stop();
             animalNav = null;
             actionDelayCounter = 0;
@@ -190,14 +172,31 @@ public abstract class AbstractHerderJob<C extends SleepConfig & WorkConfig & Her
             return;
         }
 
-        if (animalNav == null) {
-            animalNav = new GoToPosition(npc, BlockPos.containing(entity.getX(), entity.getY(), entity.getZ()), cfg.getWalkSpeed());
+        // An animal that cannot be reached in time is skipped.
+        if (++approachTicks > APPROACH_TIMEOUT_TICKS) {
+            LOGGER.warn("[OUAT-NAV] Animal skipped, unreachable: npc={} animal={}", npc.getUUID(), currentAnimalId);
+            skipCurrentAnimal(level, town, cfg);
+            return;
         }
 
-        boolean navDone = animalNav.tick();
-        if (navDone) {
-            animalNav.updateTarget(BlockPos.containing(entity.getX(), entity.getY(), entity.getZ()));
+        BlockPos animalPos = BlockPos.containing(entity.getX(), entity.getY(), entity.getZ());
+        if (animalNav == null) {
+            animalNav = NavOrder.chase(npc, animalPos, cfg.getWalkSpeed(), r, "herder_animal");
+        } else if (animalPos.distSqr(animalNav.target()) > ANIMAL_RETARGET_DIST_SQ) {
+            // Moving target: order again toward the new position.
+            animalNav.retarget(animalPos);
         }
+
+        // Arrival is also detected by the distance check at the top of this method, a blocked answer is
+        // retried by the order itself toward the animal's current block.
+        animalNav.tick();
+    }
+
+    private void skipCurrentAnimal(ServerLevel level, Town town, C cfg) {
+        npc.cancelNavOrder();
+        animalNav = null;
+        animalCursor++;
+        startNextAnimal(level, town, cfg);
     }
 
     private void tickPerformingAction(ServerLevel level, Town town, C cfg) {

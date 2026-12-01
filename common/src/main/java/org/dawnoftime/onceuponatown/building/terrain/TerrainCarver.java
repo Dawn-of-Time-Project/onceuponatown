@@ -4,11 +4,13 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Mirror;
@@ -16,6 +18,7 @@ import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import org.dawnoftime.onceuponatown.Ouat;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -24,45 +27,13 @@ public class TerrainCarver {
     private static final int MAX_ANCHOR_DEPTH = 12;
 
     // Solid terrain blocks eligible for carving (Pass A) and replaceable by Pass B anchor fill.
-    private static final Set<Block> CARVE_SET = Set.of(
-            Blocks.GRASS_BLOCK, Blocks.DIRT, Blocks.COARSE_DIRT, Blocks.ROOTED_DIRT,
-            Blocks.OAK_LEAVES, Blocks.BIRCH_LEAVES, Blocks.SPRUCE_LEAVES,
-            Blocks.JUNGLE_LEAVES, Blocks.ACACIA_LEAVES, Blocks.DARK_OAK_LEAVES,
-            Blocks.OAK_LOG, Blocks.BIRCH_LOG, Blocks.SPRUCE_LOG, Blocks.JUNGLE_LOG,
-            Blocks.ACACIA_LOG, Blocks.DARK_OAK_LOG, Blocks.CHERRY_LOG,
-            Blocks.PODZOL, Blocks.STONE, Blocks.ANDESITE, Blocks.DIORITE,
-            Blocks.GRANITE, Blocks.DEEPSLATE, Blocks.TUFF, Blocks.GRAVEL,
-            Blocks.SAND, Blocks.SANDSTONE, Blocks.RED_SAND, Blocks.RED_SANDSTONE,
-            Blocks.COAL_ORE, Blocks.DEEPSLATE_COAL_ORE,
-            Blocks.COPPER_ORE, Blocks.DEEPSLATE_COPPER_ORE,
-            Blocks.IRON_ORE, Blocks.DEEPSLATE_IRON_ORE,
-            Blocks.GOLD_ORE, Blocks.DEEPSLATE_GOLD_ORE,
-            Blocks.LAPIS_ORE, Blocks.DEEPSLATE_LAPIS_ORE,
-            Blocks.REDSTONE_ORE, Blocks.DEEPSLATE_REDSTONE_ORE,
-            Blocks.DIAMOND_ORE, Blocks.DEEPSLATE_DIAMOND_ORE,
-            Blocks.EMERALD_ORE, Blocks.DEEPSLATE_EMERALD_ORE,
-            Blocks.NETHER_GOLD_ORE, Blocks.NETHER_QUARTZ_ORE,
-            Blocks.CALCITE, Blocks.DRIPSTONE_BLOCK, Blocks.MUD,
-            Blocks.SNOW_BLOCK, Blocks.SNOW
-    );
+    // Datapacks complete both lists through their block tag.
+    private static final TagKey<Block> CARVABLE =
+            TagKey.create(Registries.BLOCK, Ouat.modResource("terrain_carvable"));
 
     // Natural surface clutter treated as replaceable terrain in Pass C outline fill.
-    private static final Set<Block> TERRAIN_NOISE_SET = Set.of(
-            Blocks.OAK_LEAVES, Blocks.BIRCH_LEAVES, Blocks.SPRUCE_LEAVES,
-            Blocks.JUNGLE_LEAVES, Blocks.ACACIA_LEAVES, Blocks.DARK_OAK_LEAVES,
-            Blocks.GRASS, Blocks.TALL_GRASS, Blocks.FERN, Blocks.LARGE_FERN,
-            Blocks.DANDELION, Blocks.POPPY, Blocks.BLUE_ORCHID, Blocks.ALLIUM,
-            Blocks.AZURE_BLUET, Blocks.RED_TULIP, Blocks.ORANGE_TULIP,
-            Blocks.WHITE_TULIP, Blocks.PINK_TULIP, Blocks.OXEYE_DAISY,
-            Blocks.CORNFLOWER, Blocks.LILY_OF_THE_VALLEY, Blocks.SUNFLOWER,
-            Blocks.LILAC, Blocks.ROSE_BUSH, Blocks.PEONY,
-            Blocks.OAK_LOG, Blocks.OAK_WOOD, Blocks.BIRCH_LOG, Blocks.BIRCH_WOOD,
-            Blocks.SPRUCE_LOG, Blocks.SPRUCE_WOOD, Blocks.JUNGLE_LOG, Blocks.JUNGLE_WOOD,
-            Blocks.ACACIA_LOG, Blocks.ACACIA_WOOD, Blocks.DARK_OAK_LOG, Blocks.DARK_OAK_WOOD,
-            Blocks.CHERRY_LOG, Blocks.CHERRY_WOOD, Blocks.CHERRY_LEAVES,
-            Blocks.VINE, Blocks.SUGAR_CANE, Blocks.CACTUS, Blocks.BAMBOO,
-            Blocks.HANGING_ROOTS
-    );
+    private static final TagKey<Block> CLUTTER =
+            TagKey.create(Registries.BLOCK, Ouat.modResource("terrain_clutter"));
 
     // Returns the local Y of the receiver jigsaw block (pool = "minecraft:empty") in the template.
     // This is the ground connection level -- the true separator between surface and underground content.
@@ -271,9 +242,9 @@ public class TerrainCarver {
                 BlockPos pos = new BlockPos(x, scanY, z);
                 if (!level.isLoaded(pos)) break;
                 BlockState block = level.getBlockState(pos);
-                // Stop when we hit solid immovable terrain (not in CARVE_SET).
-                if (block.isSolid() && !CARVE_SET.contains(block.getBlock())) break;
-                if (block.isAir() || CARVE_SET.contains(block.getBlock())) {
+                // Stop when we hit solid immovable terrain (not carvable).
+                if (block.isSolid() && !block.is(CARVABLE)) break;
+                if (block.isAir() || block.is(CARVABLE)) {
                     level.setBlock(pos, Blocks.DIRT.defaultBlockState(), Block.UPDATE_ALL);
                 }
             }
@@ -290,7 +261,7 @@ public class TerrainCarver {
                 BlockPos pos = new BlockPos(x, scanY, z);
                 if (!level.isLoaded(pos)) break;
                 BlockState block = level.getBlockState(pos);
-                if (block.isAir() || TERRAIN_NOISE_SET.contains(block.getBlock())) {
+                if (block.isAir() || block.is(CLUTTER)) {
                     level.setBlock(pos, Blocks.DIRT.defaultBlockState(), Block.UPDATE_ALL);
                 } else {
                     break; // hit real terrain, stop
@@ -458,7 +429,7 @@ public class TerrainCarver {
                     BlockPos pos = new BlockPos(x, y, z);
                     if (!level.isLoaded(pos)) continue;
                     BlockState state = level.getBlockState(pos);
-                    boolean isTerrain = CARVE_SET.contains(state.getBlock());
+                    boolean isTerrain = state.is(CARVABLE);
                     boolean isClutter = !state.isAir() && !state.isSolid();
                     if (isTerrain || isClutter) {
                         level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);

@@ -14,7 +14,6 @@ import org.dawnoftime.onceuponatown.datapack.BuildingDataHandler;
 import org.dawnoftime.onceuponatown.datapack.BuildingListDataHandler;
 import org.dawnoftime.onceuponatown.entity.Npc;
 import org.dawnoftime.onceuponatown.entity.ai.NpcJobRegistry;
-import org.dawnoftime.onceuponatown.datapack.EraDef;
 import org.dawnoftime.onceuponatown.datapack.EraTransitionDataHandler;
 import org.dawnoftime.onceuponatown.datapack.EraTransitionDef;
 import org.dawnoftime.onceuponatown.datapack.QuestDataHandler;
@@ -35,6 +34,8 @@ import java.util.stream.Stream;
 // No game state is modified here. Town keeps thin delegation wrappers for backward compatibility.
 public class TownHubDataBuilder {
 
+    private static final int TICKS_PER_MINUTE = 1200;
+
     private final Town town;
     private final ServerLevel level;
 
@@ -54,6 +55,7 @@ public class TownHubDataBuilder {
         hub.putInt("MaxWeight", town.getCurrentMaxWeight());
         hub.putInt("MaxUpgradeLevel", town.getCurrentMaxUpgradeLevel());
         hub.putBoolean("AutoUpgradeEnabled", town.isAutoUpgradeEnabled());
+        hub.putInt("BuildPriority", town.getBuildPriority());
         hub.putString("AutonomyChosenTransitionId", town.getAutonomyChosenTransitionId());
         hub.putBoolean("IsPlayerControlled", town.isPlayerControlled());
 
@@ -77,24 +79,14 @@ public class TownHubDataBuilder {
         String orientation = town.getCurrentOrientation();
         String cultureNamespace = town.getCultureNamespace();
         Set<String> gatedIds = EraTransitionDataHandler.getAllGatedBuildingIds(cultureNamespace);
+        Set<String> unlockedIds = town.getUnlockedBuildingIds();
         Set<String> nextEraIds = new HashSet<>();
-        for (EraTransitionDef t : EraTransitionDataHandler.getAvailableTransitions(town.getCurrentEra(), orientation, cultureNamespace)) {
+        for (EraTransitionDef t : town.getAvailableTransitions()) {
             nextEraIds.addAll(t.unlockedBuildingIds);
         }
         nextEraIds.removeAll(town.getUnlockedBuildingIds());
         List<BuildingDef> sortedDefs = BuildingDataHandler.getAll().stream()
-            .filter(def -> {
-                if (def.terrainMatching) return false;
-                if ("town_center".equals(def.category)) {
-                    return town.getBuildings().stream().anyMatch(b -> b.defId.equals(def.id));
-                }
-                if (!cultureNamespace.isEmpty() && !def.namespace.equals(cultureNamespace)) {
-                    return town.getUnlockedBuildingIds().contains(def.id);
-                }
-                return !gatedIds.contains(def.id)
-                    || town.getUnlockedBuildingIds().contains(def.id)
-                    || nextEraIds.contains(def.id);
-            })
+            .filter(def -> town.isInCatalog(def, gatedIds, unlockedIds, nextEraIds))
             .sorted(Comparator.<BuildingDef, Boolean>comparing(def -> "town_center".equals(def.category))
                 .reversed()
                 .thenComparing(def -> nextEraIds.contains(def.id))
@@ -107,13 +99,14 @@ public class TownHubDataBuilder {
         hub.put("BuildingCatalog", catalogTag);
         hub.put("StockSnapshot", buildFullStockTag(inv));
         hub.put("StockCapacity", buildStockCapacityTag(inv));
-        hub.put("TradePrices", TradePriceDataHandler.buildPricesTag());
+        hub.put("TradePrices", TradePriceDataHandler.buildPricesTag(town.getCultureNamespace()));
+        hub.put("FeatureGates", town.getFeatureGates().toNbt());
         hub.put("UpgradeBuildings", buildUpgradeBuildingsTag());
 
         CompoundTag summaryData = new CompoundTag();
         summaryData.putString("Orientation", orientation);
         int totalRes = town.getTotalResidents();
-        int foodDemand = (int) Math.ceil(town.computeTotalFoodDemandFloat()) * FoodRegistry.getFeedingSchedule().size();
+        int foodDemand = (int) Math.ceil(town.computeTotalFoodDemandFloat()) * FoodRegistry.getFeedingSchedule(town.getCultureNamespace()).size();
         int totalHerd = town.getTotalHerd();
         int activeHerd = town.getActiveHerd();
         summaryData.putInt("TotalResidents", totalRes);
@@ -176,12 +169,13 @@ public class TownHubDataBuilder {
         produced.forEach(item ->
             stockTag.putInt(BuiltInRegistries.ITEM.getKey(item).toString(), inv.getStock(item)));
         Stream.concat(
-            BuildingDataHandler.getAll().stream()
+            BuildingDataHandler.getAll(town.getCultureNamespace()).stream()
                 .flatMap(def -> Stream.concat(
                     def.constructionCost.stream().map(ItemCost::item),
                     def.upgrades.stream().flatMap(u -> u.upgradeCost().stream().map(ItemCost::item))
                 )),
             EraTransitionDataHandler.getAll().stream()
+                .filter(t -> t.namespace.equals(town.getCultureNamespace()))
                 .flatMap(t -> t.resourceCost.stream().map(ItemCost::item))
         ).distinct()
             .filter(item -> !produced.contains(item))
@@ -194,6 +188,11 @@ public class TownHubDataBuilder {
             String key = BuiltInRegistries.ITEM.getKey(item).toString();
             if (!stockTag.contains(key)) stockTag.putInt(key, inv.getStock(item));
         });
+        // The whole reserve is listed, including items no building produces any more.
+        town.getReserveStock().keySet().forEach(item -> {
+            String key = BuiltInRegistries.ITEM.getKey(item).toString();
+            if (!stockTag.contains(key)) stockTag.putInt(key, inv.getStock(item));
+        });
         if (town.getActiveContract() != null) {
             stockTag.putInt("onceuponatown:commerce_contract", 1);
             ListTag contractEntries = new ListTag();
@@ -202,19 +201,7 @@ public class TownHubDataBuilder {
         }
         if (town.isMedalReceived()) {
             stockTag.putInt("onceuponatown:recognition_medal", 1);
-            CompoundTag medalData = new CompoundTag();
-            medalData.putString("CultureNamespace", town.getCultureNamespace());
-            medalData.putString("MainOrientation", "");
-            medalData.putString("MainOrientationLabel", "");
-            medalData.putString("CurrentOrientation", "");
-            medalData.putString("CurrentOrientationLabel", "");
-            medalData.putString("StarterBuildingId", "");
-            ListTag eraIds = new ListTag();
-            Set<String> deposited = town.getDepositedMedalIds();
-            if (deposited != null) for (String id : deposited) eraIds.add(StringTag.valueOf(id));
-            medalData.put("EraUnlockedIds", eraIds);
-            medalData.put("SignatureIds", new ListTag());
-            stockTag.put("onceuponatown:recognition_medal_data", medalData);
+            stockTag.put("onceuponatown:recognition_medal_data", town.getReceivedMedal().toNbt());
         }
         return stockTag;
     }
@@ -260,6 +247,7 @@ public class TownHubDataBuilder {
         tag.putInt("MaxWeight", town.getCurrentMaxWeight());
         tag.putInt("MaxUpgradeLevel", town.getCurrentMaxUpgradeLevel());
         tag.putBoolean("AutoUpgradeEnabled", town.isAutoUpgradeEnabled());
+        tag.putInt("BuildPriority", town.getBuildPriority());
         tag.putString("AutonomyChosenTransitionId", town.getAutonomyChosenTransitionId());
         ListTag eraTransitionsTag = new ListTag();
         TownInventory invForEra = town.getTownInventory();
@@ -271,27 +259,16 @@ public class TownHubDataBuilder {
         for (String id : town.getBoostedBuildingIds()) boostedTag.add(StringTag.valueOf(id));
         tag.put("BoostedBuildings", boostedTag);
 
-        String orientation = town.getCurrentOrientation();
         String cultureNamespace = town.getCultureNamespace();
         Set<String> gatedIds = EraTransitionDataHandler.getAllGatedBuildingIds(cultureNamespace);
+        Set<String> unlockedIds = town.getUnlockedBuildingIds();
         Set<String> nextEraIds = new HashSet<>();
-        for (EraTransitionDef t : EraTransitionDataHandler.getAvailableTransitions(town.getCurrentEra(), orientation, cultureNamespace)) {
+        for (EraTransitionDef t : town.getAvailableTransitions()) {
             nextEraIds.addAll(t.unlockedBuildingIds);
         }
         nextEraIds.removeAll(town.getUnlockedBuildingIds());
         List<BuildingDef> sortedDefs = BuildingDataHandler.getAll().stream()
-            .filter(def -> {
-                if (def.terrainMatching) return false;
-                if ("town_center".equals(def.category)) {
-                    return town.getBuildings().stream().anyMatch(b -> b.defId.equals(def.id));
-                }
-                if (!cultureNamespace.isEmpty() && !def.namespace.equals(cultureNamespace)) {
-                    return town.getUnlockedBuildingIds().contains(def.id);
-                }
-                return !gatedIds.contains(def.id)
-                    || town.getUnlockedBuildingIds().contains(def.id)
-                    || nextEraIds.contains(def.id);
-            })
+            .filter(def -> town.isInCatalog(def, gatedIds, unlockedIds, nextEraIds))
             .sorted(Comparator.<BuildingDef, Boolean>comparing(def -> "town_center".equals(def.category))
                 .reversed()
                 .thenComparing(def -> nextEraIds.contains(def.id))
@@ -311,7 +288,7 @@ public class TownHubDataBuilder {
         tag.put("AnchorPos", NbtUtils.writeBlockPos(anchorPos));
         tag.putInt("TotalResidents", town.getTotalResidents());
         tag.putInt("ActiveResidents", town.getActiveResidents());
-        tag.putInt("TotalFoodDemand", (int) Math.ceil(town.computeTotalFoodDemandFloat()) * FoodRegistry.getFeedingSchedule().size());
+        tag.putInt("TotalFoodDemand", (int) Math.ceil(town.computeTotalFoodDemandFloat()) * FoodRegistry.getFeedingSchedule(town.getCultureNamespace()).size());
         tag.putInt("TotalHerd", town.getTotalHerd());
         tag.putInt("ActiveHerd", town.getActiveHerd());
         tag.put("Workers", buildWorkersTag());
@@ -321,7 +298,7 @@ public class TownHubDataBuilder {
     private ListTag buildWorkersTag() {
         ListTag tag = new ListTag();
         if (level == null) return tag;
-        for (String jobId : NpcJobRegistry.ALL_JOB_IDS) {
+        for (String jobId : NpcJobRegistry.allIds()) {
             for (UUID uuid : town.getNpcsByJob(jobId)) {
                 net.minecraft.world.entity.Entity entity = level.getEntity(uuid);
                 if (entity instanceof Npc npc && npc.isAlive()) {
@@ -350,8 +327,9 @@ public class TownHubDataBuilder {
             tag.put("SECorner", NbtUtils.writeBlockPos(BlockPos.ZERO));
         }
         ListTag elements = new ListTag();
+        double productionMultiplier = town.getProductionMultiplier();
         for (PlacedBuilding b : town.getBuildings()) {
-            elements.add(buildingToMapElement(b));
+            elements.add(buildingToMapElement(b, productionMultiplier));
         }
         for (BoundingBox bz : town.getBlockedZones()) {
             elements.add(blockedZoneToMapElement(bz));
@@ -509,6 +487,24 @@ public class TownHubDataBuilder {
         if (def.herd > 0) {
             dt.putInt("Herd", def.herd);
         }
+        // Values for the "Adds" slots: current level value and value at the max level
+        BuildingDef.ResolvedBuildingStats nowStats = def.resolveAtLevel(catalogLevel);
+        BuildingDef.ResolvedBuildingStats maxStats = def.resolveAtLevel(def.upgrades.size());
+        dt.putInt("ResidentsNow", nowStats.resolvedResidents());
+        dt.putInt("ResidentsMax", maxStats.resolvedResidents());
+        dt.putInt("HerdNow", nowStats.resolvedMaxHerds() > 0 ? nowStats.resolvedMaxHerds() : nowStats.resolvedHerd());
+        dt.putInt("HerdMax", maxStats.resolvedMaxHerds() > 0 ? maxStats.resolvedMaxHerds() : maxStats.resolvedHerd());
+        double bonusNow = def.productionBonus;
+        double bonusMax = def.productionBonus;
+        for (int i = 0; i < def.upgrades.size(); i++) {
+            bonusMax += def.upgrades.get(i).productionBonusAdd();
+            if (i < catalogLevel) bonusNow += def.upgrades.get(i).productionBonusAdd();
+        }
+        dt.putDouble("BonusNow", bonusNow);
+        dt.putDouble("BonusMax", bonusMax);
+        if (def.spawnsNpcJob != null && !def.spawnsNpcJob.isEmpty()) {
+            dt.putString("SpawnsJob", def.spawnsNpcJob);
+        }
         if (def.requiredResidents > 0) {
             dt.putInt("RequiredResidents", def.requiredResidents);
         }
@@ -537,26 +533,12 @@ public class TownHubDataBuilder {
         CompoundTag progressionData = new CompoundTag();
         progressionData.putBoolean("MedalClaimed", town.isMedalClaimed());
 
-        String mainOri = town.getMainOrientation();
-        EraDef rootDef = EraTransitionDataHandler.getEraDefByOrientation(mainOri);
-        String mainLabel = rootDef != null ? rootDef.orientationLabel : mainOri;
-        String starterBuildingId = rootDef != null ? rootDef.starterBuildingId : "";
-
-        String currentOri = town.getCurrentOrientation();
-        String orientationLabel = mainOri.equals(currentOri)
-            ? mainLabel
-            : EraTransitionDataHandler.getAll().stream()
-                .filter(t -> t.nextOrientation.equals(currentOri))
-                .map(t -> t.orientationLabel)
-                .findFirst().orElse(currentOri);
-
-        progressionData.putString("OrientationLabel", orientationLabel);
-        progressionData.putString("Namespace", town.getCultureNamespace());
-        progressionData.putString("StarterBuildingId", starterBuildingId);
-
-        ListTag eraUnlockedTag = new ListTag();
-        for (String id : town.getUnlockedBuildingIds()) eraUnlockedTag.add(StringTag.valueOf(id));
-        progressionData.put("EraUnlockedIds", eraUnlockedTag);
+        Town.MedalSnapshot medal = town.buildMedal();
+        progressionData.put("Medal", medal.toNbt());
+        progressionData.putBoolean("MedalReady", !medal.allIds().isEmpty());
+        progressionData.put("BuiltIds", buildIdsTag(town.getStandingBuildingIds()));
+        Town.MedalSnapshot banner = town.getFoundingMedal();
+        if (banner != null) progressionData.put("BannerIds", buildIdsTag(banner.allIds()));
 
         ListTag sigBuildings = new ListTag();
         for (Town.SignatureBuildingProgress p : town.getSignatureBuildingProgress()) {
@@ -572,6 +554,12 @@ public class TownHubDataBuilder {
         }
         progressionData.put("SignatureBuildings", sigBuildings);
         return progressionData;
+    }
+
+    private static ListTag buildIdsTag(Set<String> ids) {
+        ListTag tag = new ListTag();
+        for (String id : ids) tag.add(StringTag.valueOf(id));
+        return tag;
     }
 
     private ListTag buildUpgradeBuildingsTag() {
@@ -658,13 +646,14 @@ public class TownHubDataBuilder {
         return questsTag;
     }
 
-    private CompoundTag buildingToMapElement(PlacedBuilding b) {
+    private CompoundTag buildingToMapElement(PlacedBuilding b, double productionMultiplier) {
         CompoundTag el = new CompoundTag();
         BuildingDef def = BuildingDataHandler.get(b.defId).orElse(null);
         boolean isStreet = def != null && def.terrainMatching;
         el.putByte("Category", isStreet ? MapCategory.ROAD : MapCategory.BUILDING);
         el.putString("BuildType", b.defId);
         el.putLong("WorldPos", b.worldPos.asLong());
+        el.putBoolean("Demolishable", def != null && Town.isDemolishable(def));
         BlockPos origin = b.bb != null
             ? new BlockPos(b.bb.minX(), b.bb.minY(), b.bb.minZ())
             : b.worldPos;
@@ -681,8 +670,6 @@ public class TownHubDataBuilder {
             el.putString("IconItem", def.iconItem);
         }
         if (!isStreet && def != null) {
-            el.putString("BuildingCategory", def.category);
-
             int currentLevel = b.getUpgradeLevel();
             BuildingDef.ResolvedBuildingStats stats = def.resolveAtLevel(currentLevel);
             // Build a lookup of unlocked entries (with upgrade-adjusted amounts) by item.
@@ -691,26 +678,23 @@ public class TownHubDataBuilder {
 
             ListTag prodTag = new ListTag();
             for (ProductionEntry pe : def.production) {
+                if (pe.everyTicks() <= 0) continue;
                 boolean locked = pe.unlockAtLevel() >= 0 && currentLevel < pe.unlockAtLevel();
                 CompoundTag pt = new CompoundTag();
                 pt.putString("Item", BuiltInRegistries.ITEM.getKey(pe.item()).toString());
                 if (locked) {
-                    pt.putInt("Amount", pe.amount());
-                    pt.putInt("EveryTicks", pe.everyTicks());
+                    pt.putDouble("PerMin", pe.amount() * (double) TICKS_PER_MINUTE / pe.everyTicks());
                     pt.putBoolean("Locked", true);
                 } else {
                     ProductionEntry adj = unlockedAdj.getOrDefault(pe.item(), pe);
-                    int effectiveTicks = stats.totalCadenceMultiplier() > 0
-                        ? (int) Math.max(1, Math.round(adj.everyTicks() / (1.0 + stats.totalCadenceMultiplier())))
-                        : adj.everyTicks();
-                    pt.putInt("Amount", adj.amount());
-                    pt.putInt("EveryTicks", effectiveTicks);
+                    pt.putDouble("PerMin", stats.producedOver(adj, TICKS_PER_MINUTE,
+                        productionMultiplier * b.getInstanceProductionMultiplier()));
                 }
                 prodTag.add(pt);
             }
             el.put("Production", prodTag);
 
-            if (!def.transformations.isEmpty()) {
+            if (!def.transformations.isEmpty() && def.transformEveryTicks > 0) {
                 ListTag transformsTag = new ListTag();
                 for (TransformationRecipe tr : def.transformations) {
                     CompoundTag tt = new CompoundTag();
@@ -723,8 +707,7 @@ public class TownHubDataBuilder {
                     }
                     tt.put("Inputs", inputsTag);
                     tt.putString("OutputItem", BuiltInRegistries.ITEM.getKey(tr.outputItem()).toString());
-                    tt.putInt("OutputAmount", tr.outputAmount());
-                    tt.putInt("EveryTicks", def.transformEveryTicks);
+                    tt.putDouble("PerMin", tr.outputAmount() * (double) TICKS_PER_MINUTE / def.transformEveryTicks);
                     if (!tr.isActive(currentLevel)) tt.putBoolean("Locked", true);
                     transformsTag.add(tt);
                 }
@@ -765,6 +748,11 @@ public class TownHubDataBuilder {
         el.put("OriginPos", NbtUtils.writeBlockPos(new BlockPos(uc.bb().minX(), uc.bb().minY(), uc.bb().minZ())));
         el.putInt("SizeX", uc.bb().maxX() - uc.bb().minX());
         el.putInt("SizeZ", uc.bb().maxZ() - uc.bb().minZ());
+        el.putLong("WorldPos", uc.worldPos().asLong());
+        BuildingDataHandler.get(uc.defId()).ifPresent(def -> {
+            el.putString("IconItem", def.iconItem);
+            el.putBoolean("Demolishable", Town.isDemolishable(def));
+        });
         return el;
     }
 
@@ -777,7 +765,6 @@ public class TownHubDataBuilder {
         el.putInt("SizeZ", bz.maxZ() - bz.minZ());
         el.putInt("Level", 1);
         el.putString("IconItem", "minecraft:bell");
-        el.putString("BuildingCategory", "town_center");
         el.put("Production", new ListTag());
         return el;
     }

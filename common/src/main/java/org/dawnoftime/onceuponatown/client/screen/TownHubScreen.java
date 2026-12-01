@@ -1,5 +1,10 @@
 package org.dawnoftime.onceuponatown.client.screen;
 
+import org.dawnoftime.onceuponatown.client.ClientTownGates;
+import org.dawnoftime.onceuponatown.client.gui.LockOverlay;
+import org.dawnoftime.onceuponatown.client.gui.ProgressionView;
+import org.dawnoftime.onceuponatown.town.FeatureGates;
+import org.dawnoftime.onceuponatown.town.FeatureGates.Feature;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -19,14 +24,14 @@ import org.dawnoftime.onceuponatown.client.TownHubClientState;
 import org.dawnoftime.onceuponatown.client.gui.widgets.DraggableWidget;
 import org.dawnoftime.onceuponatown.client.gui.widgets.EraProgressDraggableWidget;
 import org.dawnoftime.onceuponatown.client.gui.widgets.MapDraggableWidget;
-import org.dawnoftime.onceuponatown.client.gui.widgets.ProgressionWidget;
-import org.dawnoftime.onceuponatown.client.gui.widgets.QuestHubWidget;
-import org.dawnoftime.onceuponatown.client.gui.widgets.SocialsWidget;
-import org.dawnoftime.onceuponatown.client.gui.widgets.TownSummaryWidget;
+import org.dawnoftime.onceuponatown.client.gui.widgets.HubWidget;
 import org.dawnoftime.onceuponatown.town.TownLogEntry;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
 import org.dawnoftime.onceuponatown.screen.TownHubMenu;
 
+import net.minecraft.Util;
+
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,24 +49,23 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
         new ResourceLocation(Ouat.MOD_ID, "textures/gui/town_upgrade.png");
     private static final ResourceLocation ICONS_TEXTURE =
         new ResourceLocation(Ouat.MOD_ID, "textures/gui/icons.png");
+    private static final ResourceLocation TEXTURE_BOOK =
+        new ResourceLocation(Ouat.MOD_ID, "textures/gui/town_background.png");
 
+    // Open book drawn behind the right page, its right edge against the screen edge
+    private static final int BOOK_W = 194;
+    private static final int BOOK_H = 234;
+    private static final int BOOK_PAGE_X = 9; // page position inside the book texture
+    private static final int BOOK_PAGE_Y = 5;
 
     // Session-persistent widget layout (reset on Minecraft restart)
     private static int savedMapX = -1, savedMapY = -1;
-    private static int savedSummaryX = -1, savedSummaryY = -1;
+    private static int savedHubX = -1, savedHubY = -1;
     private static int savedEraX = -1, savedEraY = -1;
     private static boolean savedMapOpen = false;
-    private static boolean savedSummaryOpen = false;
+    private static boolean savedHubOpen = false;
     private static boolean savedEraOpen = false;
-    private static int     savedQuestHubX    = -1;
-    private static int     savedQuestHubY    = -1;
-    private static boolean savedQuestHubOpen = false;
-    private static int     savedSocialsX     = -1;
-    private static int     savedSocialsY     = -1;
-    private static boolean savedSocialsOpen  = false;
-    private static int     savedProgressionX    = -1;
-    private static int     savedProgressionY    = -1;
-    private static boolean savedProgressionOpen = false;
+    private static final String SOCIALS_URL = "https://linktr.ee/TheGoldenWorld";
     private static int savedActiveTab = 0;
     private static final List<String> savedWidgetOrder = new ArrayList<>();
 
@@ -74,18 +78,17 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
 
     private final List<DraggableWidget> layer1Widgets = new ArrayList<>();
     private boolean mapWidgetCreated = false;
-    private int mapInitialHeight = 0;
-    private boolean progressionClosed = true;
-    private ProgressionWidget progressionWidget = null;
 
     private CompoundTag cachedHubData;
     private boolean mapClosed = false;
-    private boolean summaryClosed = false;
+    private boolean hubClosed = false;
     private boolean eraClosed = true;
-    private boolean questHubClosed = false;
-    private boolean socialsClosed = true;
     private EraProgressDraggableWidget eraWidget = null;
-    private QuestHubWidget questHubWidget = null;
+    private HubWidget hubWidget = null;
+    // Progression tree overlay, null when closed, and the latest progression data it is drawn from
+    private ProgressionView progressionView = null;
+    private CompoundTag progressionData = new CompoundTag();
+    private CompoundTag playerProgress = new CompoundTag();
     // Last autonomy preselection received from the server; null when none or cleared after era advance.
     // Kept separately so it survives widget recreation (close/reopen, savedEraOpen=false at init).
     private String lastKnownAutonomyChosenTransitionId = null;
@@ -101,6 +104,7 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
     private int maxWeight = 20;
     private int maxUpgradeLevel = 2;
     private boolean autoUpgradeEnabled = true;
+    private int buildPriority = 0;
     private List<EraProgressDraggableWidget.EraPathOption> eraTransitions = new ArrayList<>();
     private int lastKnownEra = -1;
 
@@ -128,7 +132,8 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
     @Override
     protected void init() {
         super.init();
-        this.leftPos = this.width - this.imageWidth - 10;
+        this.leftPos = this.width - BOOK_W + BOOK_PAGE_X;
+        this.topPos = (this.height - BOOK_H) / 2 + BOOK_PAGE_Y;
         activeTab = savedActiveTab;
         if (TownHubClientState.pendingHubData != null) {
             CompoundTag hub = TownHubClientState.pendingHubData;
@@ -145,15 +150,13 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
     private void tryCreateMapWidget(CompoundTag hub) {
         if (mapWidgetCreated) return;
         cachedHubData = hub;
-        int freeZoneW = this.leftPos;
-        int initialW = Math.min(160, freeZoneW - 20);
-        if (initialW > 50) {
-            mapInitialHeight = initialW + DraggableWidget.TITLE_BAR_H;
+        int freeZoneW = this.leftPos - BOOK_PAGE_X;
+        if (freeZoneW - 20 > 50) {
             List<DraggableWidget> newWidgets = new ArrayList<>();
             if (savedMapOpen) {
-                int startX = (savedMapX >= 0) ? Math.min(savedMapX, Math.max(0, freeZoneW - initialW)) : centerX(freeZoneW, initialW);
-                int startY = (savedMapY >= 0) ? Math.min(savedMapY, Math.max(0, this.height - mapInitialHeight)) : centerY(this.height, mapInitialHeight);
-                MapDraggableWidget mapWidget = new MapDraggableWidget(startX, startY, initialW, mapInitialHeight, freeZoneW, this.height, hub.getCompound("MapData"));
+                int startX = (savedMapX >= 0) ? Math.min(savedMapX, Math.max(0, freeZoneW - MapDraggableWidget.WIDGET_W)) : centerX(freeZoneW, MapDraggableWidget.WIDGET_W);
+                int startY = (savedMapY >= 0) ? Math.min(savedMapY, Math.max(0, this.height - MapDraggableWidget.WIDGET_H)) : centerY(this.height, MapDraggableWidget.WIDGET_H);
+                MapDraggableWidget mapWidget = new MapDraggableWidget(startX, startY, freeZoneW, this.height, hub.getCompound("MapData"));
                 mapWidget.setOnBuildingClicked((pos, defId) -> {
                     activeTab = 1;
                     constructionTab.selectBuilding(defId, leftPos, topPos, upgradeBuildingsList, anchorPos);
@@ -161,18 +164,15 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
                 mapWidget.setOnBuildingRightClicked(pos -> { activeTab = 2; upgradeTab.setSelectedBuilding(pos); });
                 mapWidget.setOnBuildingRepairClicked(pos ->
                     NetworkHelper.sendRepairBuildingPacket.accept(anchorPos, pos));
+                mapWidget.setOnBuildingDemolishClicked(pos ->
+                    NetworkHelper.sendDemolishBuildingPacket.accept(anchorPos, pos));
                 newWidgets.add(mapWidget);
             }
-            if (hub.contains("SummaryData") && savedSummaryOpen) {
-                int summaryH = DraggableWidget.TITLE_BAR_H + TownSummaryWidget.VISIBLE_H;
-                int startX = (savedSummaryX >= 0) ? Math.min(savedSummaryX, Math.max(0, freeZoneW - TownSummaryWidget.WIDGET_W)) : centerX(freeZoneW, TownSummaryWidget.WIDGET_W);
-                int startY = (savedSummaryY >= 0) ? Math.min(savedSummaryY, Math.max(0, this.height - summaryH)) : centerY(this.height, summaryH);
-                TownSummaryWidget summaryWidget = new TownSummaryWidget(hub.getCompound("MapData"), hub.getCompound("SummaryData"), startX, startY, freeZoneW, this.height);
-                if (hub.contains("ActivityLog")) {
-                    summaryWidget.loadInitialLog(parseActivityLog(hub));
-                }
-                summaryWidget.setOnBroadcastToggled(() -> NetworkHelper.sendToggleChatBroadcastPacket.accept(anchorPos));
-                newWidgets.add(summaryWidget);
+            if (savedHubOpen) {
+                int startX = (savedHubX >= 0) ? Math.min(savedHubX, Math.max(0, freeZoneW - HubWidget.WIDGET_W)) : centerX(freeZoneW, HubWidget.WIDGET_W);
+                int startY = (savedHubY >= 0) ? Math.min(savedHubY, Math.max(0, this.height - HubWidget.HEIGHT)) : centerY(this.height, HubWidget.HEIGHT);
+                hubWidget = createHubWidget(hub, startX, startY, freeZoneW);
+                newWidgets.add(hubWidget);
             }
             if (savedEraOpen) {
                 int eraW = EraProgressDraggableWidget.computeWidgetW(eraTransitions);
@@ -186,34 +186,6 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
                 }
                 newWidgets.add(eraWidget);
             }
-            if (savedQuestHubOpen) {
-                int questH = DraggableWidget.TITLE_BAR_H + QuestHubWidget.VISIBLE_H;
-                int startX = (savedQuestHubX >= 0)
-                    ? Math.min(savedQuestHubX, Math.max(0, freeZoneW - QuestHubWidget.WIDGET_W))
-                    : centerX(freeZoneW, QuestHubWidget.WIDGET_W);
-                int startY = (savedQuestHubY >= 0)
-                    ? Math.min(savedQuestHubY, Math.max(0, this.height - questH))
-                    : centerY(this.height, questH);
-                questHubWidget = new QuestHubWidget(startX, startY, freeZoneW, this.height);
-                newWidgets.add(questHubWidget);
-            }
-            if (savedSocialsOpen) {
-                int socialsW = SocialsWidget.computeWidgetW();
-                int socialsH = SocialsWidget.computeWidgetH();
-                int startX = (savedSocialsX >= 0) ? Math.min(savedSocialsX, Math.max(0, freeZoneW - socialsW)) : centerX(freeZoneW, socialsW);
-                int startY = (savedSocialsY >= 0) ? Math.min(savedSocialsY, Math.max(0, this.height - socialsH)) : centerY(this.height, socialsH);
-                newWidgets.add(new SocialsWidget(startX, startY, freeZoneW, this.height));
-            }
-            if (savedProgressionOpen) {
-                CompoundTag pd = hub.contains("ProgressionData") ? hub.getCompound("ProgressionData") : new CompoundTag();
-                int pgRowCount = pd.getList("SignatureBuildings", Tag.TAG_COMPOUND).size();
-                int pgH = ProgressionWidget.computeHeight(pgRowCount);
-                int startX = (savedProgressionX >= 0) ? Math.min(savedProgressionX, Math.max(0, freeZoneW - ProgressionWidget.WIDGET_W)) : centerX(freeZoneW, ProgressionWidget.WIDGET_W);
-                int startY = (savedProgressionY >= 0) ? Math.min(savedProgressionY, Math.max(0, this.height - pgH)) : centerY(this.height, pgH);
-                progressionWidget = new ProgressionWidget(startX, startY, freeZoneW, this.height,
-                    pd, anchorPos, pos -> NetworkHelper.sendClaimMedalPacket.accept(pos));
-                newWidgets.add(progressionWidget);
-            }
             if (!savedWidgetOrder.isEmpty()) {
                 newWidgets.sort((a, b) -> {
                     int ia = savedWidgetOrder.indexOf(a.getClass().getSimpleName());
@@ -225,12 +197,29 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             }
             layer1Widgets.addAll(newWidgets);
             mapWidgetCreated = true;
-            if (hub.contains("Quests") && questHubWidget != null) {
-                List<CompoundTag> tags = new ArrayList<>();
-                hub.getList("Quests", Tag.TAG_COMPOUND).forEach(t -> tags.add((CompoundTag) t));
-                questHubWidget.setQuests(tags, anchorPos);
-            }
         }
+    }
+
+    private HubWidget createHubWidget(CompoundTag hub, int startX, int startY, int freeZoneW) {
+        return new HubWidget(startX, startY, freeZoneW, this.height, hub, anchorPos,
+            () -> NetworkHelper.sendToggleChatBroadcastPacket.accept(anchorPos),
+            pos -> NetworkHelper.sendClaimMedalPacket.accept(pos));
+    }
+
+    // Opens the notebook on the given tab: creates it when closed, otherwise switches tab and brings it to the front
+    private void openHub(HubWidget.Tab tab) {
+        if (hubWidget == null || hubWidget.isClosed() || !layer1Widgets.contains(hubWidget)) {
+            int freeZoneW = this.leftPos - BOOK_PAGE_X;
+            int startX = (savedHubX >= 0) ? Math.min(savedHubX, Math.max(0, freeZoneW - HubWidget.WIDGET_W)) : centerX(freeZoneW, HubWidget.WIDGET_W);
+            int startY = (savedHubY >= 0) ? Math.min(savedHubY, Math.max(0, this.height - HubWidget.HEIGHT)) : centerY(this.height, HubWidget.HEIGHT);
+            hubWidget = createHubWidget(cachedHubData, startX, startY, freeZoneW);
+            layer1Widgets.add(hubWidget);
+            savedHubOpen = true;
+            hubClosed = false;
+        } else if (layer1Widgets.remove(hubWidget)) {
+            layer1Widgets.add(hubWidget);
+        }
+        hubWidget.selectTab(tab);
     }
 
     // Parses incoming hub CompoundTag into local construction tab fields.
@@ -239,6 +228,9 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
         anchorPos = NbtUtils.readBlockPos(hub.getCompound("AnchorPos"));
         int prevEra = currentEra;
         currentEra      = hub.getInt("CurrentEra");
+        ClientTownGates.set(FeatureGates.fromNbt(hub.getCompound("FeatureGates")), currentEra,
+            hub.getBoolean("IsPlayerControlled"));
+        this.menu.setOpenTradeSlots(ClientTownGates.openTradeSlots());
         totalResidents  = hub.getInt("TotalResidents");
         activeResidents = hub.getInt("ActiveResidents");
         totalFoodDemand = hub.getInt("TotalFoodDemand");
@@ -248,6 +240,7 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
         maxWeight      = hub.getInt("MaxWeight");
         maxUpgradeLevel = hub.contains("MaxUpgradeLevel") ? hub.getInt("MaxUpgradeLevel") : 2;
         autoUpgradeEnabled = !hub.contains("AutoUpgradeEnabled") || hub.getBoolean("AutoUpgradeEnabled");
+        buildPriority = hub.getInt("BuildPriority");
         eraTransitions = parseEraTransitions(hub);
 
         constructionQueueClient.clear();
@@ -255,11 +248,12 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             CompoundTag qt = (CompoundTag) raw;
             String type = qt.getString("Type");
             String defId = qt.getString("DefId");
-            long worldPos = ("upgrade".equals(type) || "repair".equals(type)) ? qt.getLong("BuildingWorldPos") : 0L;
+            long worldPos = qt.getLong("BuildingWorldPos");
             boolean locked        = qt.contains("Locked")        && qt.getBoolean("Locked");
             boolean residentTrack = qt.contains("ResidentTrack") && qt.getBoolean("ResidentTrack");
             long entryId          = qt.contains("EntryId") ? qt.getLong("EntryId") : 0L;
-            constructionQueueClient.add(new TownHubTypes.ClientQueueEntry(type, defId, worldPos, locked, residentTrack, entryId));
+            constructionQueueClient.add(new TownHubTypes.ClientQueueEntry(type, defId, worldPos, locked, residentTrack, entryId,
+                qt.getBoolean("Started")));
         });
         activeEntryIds.clear();
         for (long id : hub.getLongArray("ActiveEntryIds")) activeEntryIds.add(id);
@@ -308,17 +302,17 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
         }
         lastKnownEra = currentEra;
 
-        if (questHubWidget != null) {
+        if (hub.contains("PlayerProgress")) playerProgress = hub.getCompound("PlayerProgress");
+        applyProgressionData(hub.getCompound("ProgressionData"));
+
+        if (hubWidget != null) {
             List<CompoundTag> questTagList = new ArrayList<>();
             hub.getList("Quests", Tag.TAG_COMPOUND).forEach(t -> questTagList.add((CompoundTag) t));
-            questHubWidget.setQuests(questTagList, anchorPos);
+            hubWidget.setQuests(questTagList, anchorPos);
+            if (hub.contains("ProgressionData")) hubWidget.updateProgression(hub.getCompound("ProgressionData"));
         }
 
-        if (progressionWidget != null && hub.contains("ProgressionData")) {
-            progressionWidget.updateData(hub.getCompound("ProgressionData"));
-        }
-
-        TownSummaryWidget.chatBroadcastEnabled = hub.getBoolean("ChatSubscribed");
+        HubWidget.chatBroadcastEnabled = hub.getBoolean("ChatSubscribed");
     }
 
     @Override
@@ -328,6 +322,7 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             case 2  -> TEXTURE_UPGRADE;
             default -> TEXTURE;
         };
+        guiGraphics.blit(TEXTURE_BOOK, this.leftPos - BOOK_PAGE_X, this.topPos - BOOK_PAGE_Y, 0, 0, BOOK_W, BOOK_H);
         guiGraphics.blit(tex, this.leftPos, this.topPos, 0, 0, this.imageWidth, this.imageHeight);
     }
 
@@ -383,10 +378,11 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
                     savedMapY = w.getY();
                     savedMapOpen = false;
                 }
-                if (w instanceof TownSummaryWidget) {
-                    savedSummaryX = w.getX();
-                    savedSummaryY = w.getY();
-                    savedSummaryOpen = false;
+                if (w instanceof HubWidget) {
+                    savedHubX = w.getX();
+                    savedHubY = w.getY();
+                    savedHubOpen = false;
+                    hubWidget = null;
                 }
                 if (w instanceof EraProgressDraggableWidget) {
                     savedEraX = w.getX();
@@ -394,34 +390,14 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
                     savedEraOpen = false;
                     eraWidget = null;
                 }
-                if (w instanceof QuestHubWidget) {
-                    savedQuestHubX    = w.getX();
-                    savedQuestHubY    = w.getY();
-                    savedQuestHubOpen = false;
-                    questHubWidget = null;
-                }
-                if (w instanceof SocialsWidget) {
-                    savedSocialsX    = w.getX();
-                    savedSocialsY    = w.getY();
-                    savedSocialsOpen = false;
-                }
-                if (w instanceof ProgressionWidget) {
-                    savedProgressionX    = w.getX();
-                    savedProgressionY    = w.getY();
-                    savedProgressionOpen = false;
-                    progressionWidget    = null;
-                }
             }
             return w.isClosed();
         });
         mapClosed         = layer1Widgets.stream().noneMatch(w -> w instanceof MapDraggableWidget);
-        summaryClosed     = layer1Widgets.stream().noneMatch(w -> w instanceof TownSummaryWidget);
+        hubClosed         = layer1Widgets.stream().noneMatch(w -> w instanceof HubWidget);
         eraClosed         = layer1Widgets.stream().noneMatch(w -> w instanceof EraProgressDraggableWidget);
-        questHubClosed    = layer1Widgets.stream().noneMatch(w -> w instanceof QuestHubWidget);
-        socialsClosed     = layer1Widgets.stream().noneMatch(w -> w instanceof SocialsWidget);
-        progressionClosed = layer1Widgets.stream().noneMatch(w -> w instanceof ProgressionWidget);
 
-        // Layer 1: left draggable widgets (Map, Summary, Era, QuestHub)
+        // Layer 1: left draggable widgets (Map, Hub, Era)
         for (int i = 0; i < layer1Widgets.size(); i++) {
             guiGraphics.pose().pushPose();
             guiGraphics.pose().translate(0, 0, L1_Z_BASE + i * L1_Z_STEP);
@@ -436,7 +412,7 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             // Skip inventory slot rendering for non-stock tabs
             renderBg(guiGraphics, partialTick, mouseX, mouseY);
             String tabKey = activeTab == 1 ? "onceuponatown.tab.construction" : "onceuponatown.tab.upgrade";
-            guiGraphics.drawString(this.font, Component.translatable(tabKey), leftPos + 8, topPos + 6, 0x404040, false);
+            guiGraphics.drawString(this.font, Component.translatable(tabKey), leftPos + 8, topPos + 6, 0xFFFFFFFF, true);
         } else {
             super.render(guiGraphics, mouseX, mouseY, partialTick);
             stockTab.render(guiGraphics, leftPos, topPos, mouseX, mouseY, buildTabContext(), this.menu);
@@ -463,6 +439,8 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
         } else {
             this.renderTooltip(guiGraphics, mouseX, mouseY);
         }
+        renderReopenButtonTooltip(guiGraphics, mouseX, mouseY);
+        renderUpgradeTabTooltip(guiGraphics, mouseX, mouseY);
 
         guiGraphics.pose().popPose();
 
@@ -471,6 +449,14 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             guiGraphics.pose().pushPose();
             guiGraphics.pose().translate(0, 0, L3_Z_BASE + 5 * L3_Z_STEP);
             constructionTab.renderExpandedView(guiGraphics, this.width, this.height, mouseX, mouseY, this.font);
+            guiGraphics.pose().popPose();
+        }
+
+        // Progression tree: same overlay level as the expanded view
+        if (progressionView != null) {
+            guiGraphics.pose().pushPose();
+            guiGraphics.pose().translate(0, 0, L3_Z_BASE + 5 * L3_Z_STEP);
+            progressionView.render(guiGraphics, this.width, this.height, mouseX, mouseY);
             guiGraphics.pose().popPose();
         }
     }
@@ -509,11 +495,12 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             CompoundTag qt = (CompoundTag) raw;
             String type = qt.getString("Type");
             String defId = qt.getString("DefId");
-            long worldPos = ("upgrade".equals(type) || "repair".equals(type)) ? qt.getLong("BuildingWorldPos") : 0L;
+            long worldPos = qt.getLong("BuildingWorldPos");
             boolean locked        = qt.contains("Locked")        && qt.getBoolean("Locked");
             boolean residentTrack = qt.contains("ResidentTrack") && qt.getBoolean("ResidentTrack");
             long entryId          = qt.contains("EntryId") ? qt.getLong("EntryId") : 0L;
-            constructionQueueClient.add(new TownHubTypes.ClientQueueEntry(type, defId, worldPos, locked, residentTrack, entryId));
+            constructionQueueClient.add(new TownHubTypes.ClientQueueEntry(type, defId, worldPos, locked, residentTrack, entryId,
+                qt.getBoolean("Started")));
         });
         activeEntryIds.clear();
         for (long id : data.getLongArray("ActiveEntryIds")) activeEntryIds.add(id);
@@ -538,33 +525,45 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             if (data.contains("MaxUpgradeLevel")) maxUpgradeLevel = data.getInt("MaxUpgradeLevel");
         }
         if (data.contains("AutoUpgradeEnabled")) autoUpgradeEnabled = data.getBoolean("AutoUpgradeEnabled");
+        if (data.contains("BuildPriority")) buildPriority = data.getInt("BuildPriority");
         if (data.contains("BuildingCounts")) {
             refreshEraWidgetFromBuildingCounts(data.getCompound("BuildingCounts"));
         }
+        if (data.contains("PlayerProgress")) playerProgress = data.getCompound("PlayerProgress");
         if (data.contains("ProgressionData")) {
             CompoundTag pd = data.getCompound("ProgressionData");
-            if (progressionWidget != null) progressionWidget.updateData(pd);
+            applyProgressionData(pd);
+            if (hubWidget != null) hubWidget.updateProgression(pd);
             if (cachedHubData != null) cachedHubData.put("ProgressionData", pd);
         }
+    }
+
+    private void applyProgressionData(CompoundTag data) {
+        progressionData = data;
+        if (progressionView != null) progressionView.update(data, playerProgress, currentEra);
     }
 
     private void applyQuestUpdate(CompoundTag data) {
         BlockPos packetAnchor = NbtUtils.readBlockPos(data.getCompound("AnchorPos"));
         if (!anchorPos.equals(packetAnchor)) return;
-        if (questHubWidget != null) {
+        if (cachedHubData != null) cachedHubData.put("Quests", data.getList("Quests", Tag.TAG_COMPOUND));
+        if (hubWidget != null) {
             List<CompoundTag> tags = new ArrayList<>();
             data.getList("Quests", Tag.TAG_COMPOUND).forEach(t -> tags.add((CompoundTag) t));
-            questHubWidget.setQuests(tags, anchorPos);
+            hubWidget.setQuests(tags, anchorPos);
         }
     }
 
     private void applyEraUpdate(CompoundTag data) {
         int prevEra = currentEra;
         currentEra     = data.getInt("CurrentEra");
+        ClientTownGates.setEra(currentEra);
+        this.menu.setOpenTradeSlots(ClientTownGates.openTradeSlots());
         currentWeight  = data.getInt("CurrentWeight");
         maxWeight      = data.getInt("MaxWeight");
         if (data.contains("MaxUpgradeLevel")) maxUpgradeLevel = data.getInt("MaxUpgradeLevel");
         if (data.contains("AutoUpgradeEnabled")) autoUpgradeEnabled = data.getBoolean("AutoUpgradeEnabled");
+        if (data.contains("BuildPriority")) buildPriority = data.getInt("BuildPriority");
         eraTransitions = parseEraTransitions(data);
         if (data.contains("AutonomyChosenTransitionId")) {
             String id = data.getString("AutonomyChosenTransitionId");
@@ -584,6 +583,8 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             ClientSessionState.selectedEraPathId = null;
         }
         lastKnownEra = currentEra;
+        // The building list of the same era change can be applied before this packet
+        if (progressionView != null) progressionView.update(progressionData, playerProgress, currentEra);
         if (cachedHubData != null) {
             cachedHubData.putInt("CurrentEra", currentEra);
             cachedHubData.putInt("CurrentWeight", currentWeight);
@@ -614,25 +615,10 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             summary.put("Workers", wt);
         }
         net.minecraft.nbt.ListTag workersTag = data.getList("Workers", net.minecraft.nbt.Tag.TAG_COMPOUND);
-        for (DraggableWidget w : layer1Widgets) {
-            if (w instanceof TownSummaryWidget sw) {
-                sw.updateCitizenData(totalResidents, activeResidents, totalFoodDemand, totalHerd, activeHerd, workersTag);
-                break;
-            }
+        if (hubWidget != null) {
+            hubWidget.updateCitizenData(totalResidents, activeResidents, totalFoodDemand, totalHerd, activeHerd, workersTag);
         }
         if (eraWidget != null) eraWidget.updateResidents(activeResidents);
-    }
-
-    private List<TownLogEntry> parseActivityLog(CompoundTag hub) {
-        List<TownLogEntry> result = new ArrayList<>();
-        hub.getList("ActivityLog", Tag.TAG_COMPOUND).forEach(raw -> {
-            CompoundTag lt = (CompoundTag) raw;
-            try {
-                TownLogEntry.TownLogType type = TownLogEntry.TownLogType.valueOf(lt.getString("Type"));
-                result.add(new TownLogEntry(type, lt.getString("Param"), lt.getLong("Tick")));
-            } catch (IllegalArgumentException ignored) {}
-        });
-        return result;
     }
 
     private void applyLogEntry(CompoundTag data) {
@@ -645,12 +631,7 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             log.add(0, data);
             cachedHubData.put("ActivityLog", log);
         }
-        for (DraggableWidget w : layer1Widgets) {
-            if (w instanceof TownSummaryWidget sw) {
-                sw.appendLogEntry(entry);
-                break;
-            }
-        }
+        if (hubWidget != null) hubWidget.appendLogEntry(entry);
     }
 
     private void renderTabs(GuiGraphics g, int mx, int my) {
@@ -663,6 +644,7 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
         for (int i : renderOrder[activeTab]) {
             g.blit(tex[i], btnX, topPos + tabY[i], 177, uvV[i], 14, 24);
         }
+        if (ClientTownGates.isLocked(Feature.UPGRADE_PANEL)) LockOverlay.padlock(g, btnX, topPos + tabY[2], 14, 24);
     }
 
     @Override
@@ -672,7 +654,7 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             case 2  -> "onceuponatown.tab.upgrade";
             default -> "onceuponatown.tab.stock";
         };
-        guiGraphics.drawString(this.font, Component.translatable(tabKey), 8, 6, 0x404040, false);
+        guiGraphics.drawString(this.font, Component.translatable(tabKey), 8, 6, 0xFFFFFFFF, true);
     }
 
     @Override
@@ -684,25 +666,13 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
                 savedMapX = w.getX();
                 savedMapY = w.getY();
                 savedWidgetOrder.add(w.getClass().getSimpleName());
-            } else if (w instanceof TownSummaryWidget) {
-                savedSummaryX = w.getX();
-                savedSummaryY = w.getY();
+            } else if (w instanceof HubWidget) {
+                savedHubX = w.getX();
+                savedHubY = w.getY();
                 savedWidgetOrder.add(w.getClass().getSimpleName());
             } else if (w instanceof EraProgressDraggableWidget) {
                 savedEraX = w.getX();
                 savedEraY = w.getY();
-                savedWidgetOrder.add(w.getClass().getSimpleName());
-            } else if (w instanceof QuestHubWidget) {
-                savedQuestHubX = w.getX();
-                savedQuestHubY = w.getY();
-                savedWidgetOrder.add(w.getClass().getSimpleName());
-            } else if (w instanceof SocialsWidget) {
-                savedSocialsX = w.getX();
-                savedSocialsY = w.getY();
-                savedWidgetOrder.add(w.getClass().getSimpleName());
-            } else if (w instanceof ProgressionWidget) {
-                savedProgressionX = w.getX();
-                savedProgressionY = w.getY();
                 savedWidgetOrder.add(w.getClass().getSimpleName());
             }
         }
@@ -711,125 +681,42 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (progressionView != null && keyCode == 256) { // GLFW_KEY_ESCAPE
+            progressionView = null;
+            return true;
+        }
         if (constructionTab.handleKeyPress(keyCode)) return true;
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override
     public boolean mouseClicked(double mX, double mY, int button) {
+        if (progressionView != null) {
+            progressionView.mouseClicked(mX, mY, button);
+            return true;
+        }
         // Reopen buttons (anchored at bottom-left, stacking upward)
         if (button == 0 && cachedHubData != null) {
-            int btnX = leftPos - 18;
-            int btnY = topPos + imageHeight - 16;
-            // Click order matches render order (bottom to top): Socials, Info, Quest, Map, Era
-            if (socialsClosed) {
+            int btnX = reopenButtonX();
+            int btnY = topPos + imageHeight - 8;
+            for (String key : reopenButtonKeys()) {
                 if (mX >= btnX && mX < btnX + 16 && mY >= btnY && mY < btnY + 16) {
-                    int freeZoneW = this.leftPos;
-                    int socialsW = SocialsWidget.computeWidgetW();
-                    int socialsH = SocialsWidget.computeWidgetH();
-                    int startX = (savedSocialsX >= 0) ? Math.min(savedSocialsX, Math.max(0, freeZoneW - socialsW)) : centerX(freeZoneW, socialsW);
-                    int startY = (savedSocialsY >= 0) ? Math.min(savedSocialsY, Math.max(0, this.height - socialsH)) : centerY(this.height, socialsH);
-                    layer1Widgets.add(0, new SocialsWidget(startX, startY, freeZoneW, this.height));
-                    savedSocialsOpen = true;
-                    socialsClosed = false;
-                    return true;
-                }
-                btnY -= 18;
-            }
-            if (progressionClosed) {
-                if (mX >= btnX && mX < btnX + 16 && mY >= btnY && mY < btnY + 16) {
-                    int freeZoneW = this.leftPos;
-                    CompoundTag pd = cachedHubData.contains("ProgressionData") ? cachedHubData.getCompound("ProgressionData") : new CompoundTag();
-                    int pgRowCount = pd.getList("SignatureBuildings", Tag.TAG_COMPOUND).size();
-                    int pgH = ProgressionWidget.computeHeight(pgRowCount);
-                    int startX = (savedProgressionX >= 0) ? Math.min(savedProgressionX, Math.max(0, freeZoneW - ProgressionWidget.WIDGET_W)) : centerX(freeZoneW, ProgressionWidget.WIDGET_W);
-                    int startY = (savedProgressionY >= 0) ? Math.min(savedProgressionY, Math.max(0, this.height - pgH)) : centerY(this.height, pgH);
-                    progressionWidget = new ProgressionWidget(startX, startY, freeZoneW, this.height,
-                        pd, anchorPos, pos -> NetworkHelper.sendClaimMedalPacket.accept(pos));
-                    layer1Widgets.add(0, progressionWidget);
-                    savedProgressionOpen = true;
-                    progressionClosed = false;
-                    return true;
-                }
-                btnY -= 18;
-            }
-            if (summaryClosed && cachedHubData.contains("SummaryData")) {
-                if (mX >= btnX && mX < btnX + 16 && mY >= btnY && mY < btnY + 16) {
-                    int freeZoneW = this.leftPos;
-                    int summaryH = DraggableWidget.TITLE_BAR_H + TownSummaryWidget.VISIBLE_H;
-                    int startX = (savedSummaryX >= 0) ? savedSummaryX : centerX(freeZoneW, TownSummaryWidget.WIDGET_W);
-                    int startY = (savedSummaryY >= 0) ? savedSummaryY : centerY(this.height, summaryH);
-                    TownSummaryWidget sw = new TownSummaryWidget(cachedHubData.getCompound("MapData"), cachedHubData.getCompound("SummaryData"), startX, startY, freeZoneW, this.height);
-                    if (cachedHubData.contains("ActivityLog")) {
-                        sw.loadInitialLog(parseActivityLog(cachedHubData));
+                    switch (key) {
+                        case "socials" -> {
+                            try {
+                                Util.getPlatform().openUri(new URI(SOCIALS_URL));
+                            } catch (Exception ignored) {}
+                        }
+                        case "progression" -> progressionView = new ProgressionView(progressionData, playerProgress, currentEra);
+                        case "info" -> openHub(HubWidget.Tab.INFO);
+                        case "task" -> openHub(HubWidget.Tab.TASK);
+                        case "map" -> reopenMapWidget();
+                        case "era_progress" -> reopenEraWidget();
+                        default -> { }
                     }
-                    sw.setOnBroadcastToggled(() -> NetworkHelper.sendToggleChatBroadcastPacket.accept(anchorPos));
-                    layer1Widgets.add(0, sw);
-                    savedSummaryOpen = true;
-                    summaryClosed = false;
                     return true;
                 }
                 btnY -= 18;
-            }
-            if (questHubClosed) {
-                if (mX >= btnX && mX < btnX + 16 && mY >= btnY && mY < btnY + 16) {
-                    int freeZoneW = this.leftPos;
-                    int questH = DraggableWidget.TITLE_BAR_H + QuestHubWidget.VISIBLE_H;
-                    int startX = (savedQuestHubX >= 0)
-                        ? Math.min(savedQuestHubX, Math.max(0, freeZoneW - QuestHubWidget.WIDGET_W))
-                        : centerX(freeZoneW, QuestHubWidget.WIDGET_W);
-                    int startY = (savedQuestHubY >= 0)
-                        ? Math.min(savedQuestHubY, Math.max(0, this.height - questH))
-                        : centerY(this.height, questH);
-                    questHubWidget = new QuestHubWidget(startX, startY, freeZoneW, this.height);
-                    if (cachedHubData != null && cachedHubData.contains("Quests")) {
-                        List<CompoundTag> tags = new ArrayList<>();
-                        cachedHubData.getList("Quests", Tag.TAG_COMPOUND).forEach(t -> tags.add((CompoundTag) t));
-                        questHubWidget.setQuests(tags, anchorPos);
-                    }
-                    layer1Widgets.add(0, questHubWidget);
-                    savedQuestHubOpen = true;
-                    questHubClosed = false;
-                    return true;
-                }
-                btnY -= 18;
-            }
-            if (mapClosed) {
-                if (mX >= btnX && mX < btnX + 16 && mY >= btnY && mY < btnY + 16) {
-                    int freeZoneW = this.leftPos;
-                    int startX = (savedMapX >= 0) ? savedMapX : centerX(freeZoneW, mapInitialHeight);
-                    int startY = (savedMapY >= 0) ? savedMapY : centerY(this.height, mapInitialHeight);
-                    MapDraggableWidget reopenedMap = new MapDraggableWidget(startX, startY, Math.min(160, freeZoneW - 20), mapInitialHeight, freeZoneW, this.height, cachedHubData.getCompound("MapData"));
-                    reopenedMap.setOnBuildingClicked((pos, defId) -> {
-                        activeTab = 1;
-                        constructionTab.selectBuilding(defId, leftPos, topPos, upgradeBuildingsList, anchorPos);
-                    });
-                    reopenedMap.setOnBuildingRightClicked(pos -> { activeTab = 2; upgradeTab.setSelectedBuilding(pos); });
-                    reopenedMap.setOnBuildingRepairClicked(pos ->
-                        NetworkHelper.sendRepairBuildingPacket.accept(anchorPos, pos));
-                    layer1Widgets.add(0, reopenedMap);
-                    savedMapOpen = true;
-                    mapClosed = false;
-                    return true;
-                }
-                btnY -= 18;
-            }
-            if (eraClosed) {
-                if (mX >= btnX && mX < btnX + 16 && mY >= btnY && mY < btnY + 16) {
-                    int freeZoneW = this.leftPos;
-                    int startX = (savedEraX >= 0) ? savedEraX : centerX(freeZoneW, EraProgressDraggableWidget.computeWidgetW(eraTransitions));
-                    int startY = (savedEraY >= 0) ? savedEraY : centerY(this.height, DraggableWidget.TITLE_BAR_H + 80);
-                    eraWidget = new EraProgressDraggableWidget(startX, startY, freeZoneW, this.height,
-                        currentEra, eraTransitions,
-                        pathId -> NetworkHelper.sendSelectEraPathPacket.accept(anchorPos, pathId));
-                    if (lastKnownAutonomyChosenTransitionId != null) {
-                        eraWidget.applyServerPreselection(lastKnownAutonomyChosenTransitionId);
-                    }
-                    layer1Widgets.add(0, eraWidget);
-                    savedEraOpen = true;
-                    eraClosed = false;
-                    return true;
-                }
             }
         }
 
@@ -884,6 +771,10 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
 
     @Override
     public boolean mouseDragged(double mX, double mY, int button, double dX, double dY) {
+        if (progressionView != null) {
+            progressionView.mouseDragged(dX, dY);
+            return true;
+        }
         for (DraggableWidget w : layer1Widgets) {
             if (w.isDragging()) return w.mouseDragged(mX, mY, button, dX, dY);
         }
@@ -898,6 +789,10 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
 
     @Override
     public boolean mouseReleased(double mX, double mY, int button) {
+        if (progressionView != null) {
+            progressionView.mouseReleased();
+            return true;
+        }
         for (DraggableWidget w : layer1Widgets) {
             if (w.isDragging()) return w.mouseReleased(mX, mY, button);
         }
@@ -912,6 +807,10 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
 
     @Override
     public boolean mouseScrolled(double mX, double mY, double delta) {
+        if (progressionView != null) {
+            progressionView.mouseScrolled(mX, mY, delta);
+            return true;
+        }
         if (constructionTab.isExpandedViewOpen()) {
             constructionTab.handleScroll(mX, mY, delta);
             return true;
@@ -1038,6 +937,12 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
 
     @Override
     protected void renderTooltip(GuiGraphics g, int mx, int my) {
+        int lockedSlot = activeTab == 0 ? stockTab.hoveredLockedTradeSlot(mx, my, leftPos, topPos) : -1;
+        if (lockedSlot >= 0) {
+            g.renderComponentTooltip(this.font,
+                LockOverlay.withReason(List.of(), ClientTownGates.tradeSlotLock(lockedSlot)), mx, my);
+            return;
+        }
         if (activeTab == 0 && stockTab.isArrowHovered(mx, my, leftPos, topPos)) {
             g.renderTooltip(this.font, Component.translatable("onceuponatown.tooltip.send"), mx, my);
             return;
@@ -1065,48 +970,116 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
         super.renderTooltip(g, mx, my);
     }
 
+    // Visible hub side buttons, bottom to top (single source of truth for render, click and tooltip).
+    // Top to bottom on screen: Info, Map, Era Progress, Task, Progression, Socials. Info and Task are shortcuts
+    // to a tab of the notebook and stay visible while it is open. Progression opens the progression tree.
+    private List<String> reopenButtonKeys() {
+        List<String> keys = new ArrayList<>();
+        keys.add("socials");
+        keys.add("progression");
+        keys.add("task");
+        if (eraClosed) keys.add("era_progress");
+        if (mapClosed) keys.add("map");
+        keys.add("info");
+        return keys;
+    }
+
+    // The side buttons stand just left of the book
+    private int reopenButtonX() {
+        return leftPos - BOOK_PAGE_X - 18;
+    }
+
+    private static float[] reopenButtonUv(String key) {
+        return switch (key) {
+            case "socials" -> new float[]{ 32f, 16f };
+            case "progression" -> new float[]{ 32f, 32f };
+            case "task" -> new float[]{ 16f, 0f };
+            case "era_progress" -> new float[]{ 16f, 16f };
+            case "map" -> new float[]{ 32f, 0f };
+            default -> new float[]{ 0f, 16f };
+        };
+    }
+
     private void renderReopenButtons(GuiGraphics g, int mx, int my) {
         if (cachedHubData == null) return;
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-        int btnX = leftPos - 18;
-        int btnY = topPos + imageHeight - 16;
-        // Order bottom to top: Socials, Info, Quest, Map, Era
-        if (socialsClosed) {
-            boolean hover = mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16;
-            if (hover) g.fill(btnX, btnY, btnX + 16, btnY + 16, 0x30FFFFFF);
-            g.blit(ICONS_TEXTURE, btnX, btnY, 16, 16, 32f, 16f, 16, 16, 128, 128);
+        int btnX = reopenButtonX();
+        int btnY = topPos + imageHeight - 8;
+        for (String key : reopenButtonKeys()) {
+            float[] uv = reopenButtonUv(key);
+            drawReopenButton(g, btnX, btnY, mx, my, uv[0], uv[1]);
             btnY -= 18;
         }
-        if (progressionClosed) {
-            boolean hover = mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16;
-            if (hover) g.fill(btnX, btnY, btnX + 16, btnY + 16, 0x30FFFFFF);
-            g.blit(ICONS_TEXTURE, btnX, btnY, 16, 16, 32f, 32f, 16, 16, 128, 128);
+    }
+
+    private void renderReopenButtonTooltip(GuiGraphics g, int mx, int my) {
+        if (cachedHubData == null) return;
+        int btnX = reopenButtonX();
+        int btnY = topPos + imageHeight - 8;
+        for (String key : reopenButtonKeys()) {
+            if (mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16) {
+                List<Component> lines = new ArrayList<>();
+                if (key.equals("socials")) {
+                    lines.add(Component.translatable("onceuponatown.tooltip.hub_button.socials"));
+                    lines.add(Component.translatable("onceuponatown.tooltip.hub_button.socials_desc")
+                            .withStyle(ChatFormatting.GRAY));
+                } else {
+                    lines.add(Component.translatable("onceuponatown.tooltip.hub_button." + key));
+                }
+                g.renderComponentTooltip(this.font, lines, mx, my);
+                return;
+            }
             btnY -= 18;
         }
-        if (summaryClosed && cachedHubData.contains("SummaryData")) {
-            boolean hover = mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16;
-            if (hover) g.fill(btnX, btnY, btnX + 16, btnY + 16, 0x30FFFFFF);
-            g.blit(ICONS_TEXTURE, btnX, btnY, 16, 16, 0f, 16f, 16, 16, 128, 128);
-            btnY -= 18;
+    }
+
+    private void renderUpgradeTabTooltip(GuiGraphics g, int mx, int my) {
+        Component lock = ClientTownGates.lock(Feature.UPGRADE_PANEL);
+        // Starts 4px lower than the sprite: that strip overlaps the construction tab
+        if (lock != null && mx >= leftPos - 14 && mx < leftPos && my >= topPos + 64 && my < topPos + 84) {
+            g.renderComponentTooltip(this.font, LockOverlay.withReason(List.of(), lock), mx, my);
         }
-        if (questHubClosed) {
-            boolean hover = mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16;
-            if (hover) g.fill(btnX, btnY, btnX + 16, btnY + 16, 0x30FFFFFF);
-            g.blit(ICONS_TEXTURE, btnX, btnY, 16, 16, 16f, 0f, 16, 16, 128, 128);
-            btnY -= 18;
+    }
+
+    private void reopenMapWidget() {
+        int freeZoneW = this.leftPos - BOOK_PAGE_X;
+        int startX = (savedMapX >= 0) ? savedMapX : centerX(freeZoneW, MapDraggableWidget.WIDGET_W);
+        int startY = (savedMapY >= 0) ? savedMapY : centerY(this.height, MapDraggableWidget.WIDGET_H);
+        MapDraggableWidget reopenedMap = new MapDraggableWidget(startX, startY, freeZoneW, this.height, cachedHubData.getCompound("MapData"));
+        reopenedMap.setOnBuildingClicked((pos, defId) -> {
+            activeTab = 1;
+            constructionTab.selectBuilding(defId, leftPos, topPos, upgradeBuildingsList, anchorPos);
+        });
+        reopenedMap.setOnBuildingRightClicked(pos -> { activeTab = 2; upgradeTab.setSelectedBuilding(pos); });
+        reopenedMap.setOnBuildingRepairClicked(pos ->
+            NetworkHelper.sendRepairBuildingPacket.accept(anchorPos, pos));
+        reopenedMap.setOnBuildingDemolishClicked(pos ->
+            NetworkHelper.sendDemolishBuildingPacket.accept(anchorPos, pos));
+        layer1Widgets.add(0, reopenedMap);
+        savedMapOpen = true;
+        mapClosed = false;
+    }
+
+    private void reopenEraWidget() {
+        int freeZoneW = this.leftPos - BOOK_PAGE_X;
+        int startX = (savedEraX >= 0) ? savedEraX : centerX(freeZoneW, EraProgressDraggableWidget.computeWidgetW(eraTransitions));
+        int startY = (savedEraY >= 0) ? savedEraY : centerY(this.height, DraggableWidget.TITLE_BAR_H + 80);
+        eraWidget = new EraProgressDraggableWidget(startX, startY, freeZoneW, this.height,
+            currentEra, eraTransitions,
+            pathId -> NetworkHelper.sendSelectEraPathPacket.accept(anchorPos, pathId));
+        if (lastKnownAutonomyChosenTransitionId != null) {
+            eraWidget.applyServerPreselection(lastKnownAutonomyChosenTransitionId);
         }
-        if (mapClosed) {
-            boolean hover = mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16;
-            if (hover) g.fill(btnX, btnY, btnX + 16, btnY + 16, 0x30FFFFFF);
-            g.blit(ICONS_TEXTURE, btnX, btnY, 16, 16, 32f, 0f, 16, 16, 128, 128);
-            btnY -= 18;
-        }
-        if (eraClosed) {
-            boolean hover = mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16;
-            if (hover) g.fill(btnX, btnY, btnX + 16, btnY + 16, 0x30FFFFFF);
-            g.blit(ICONS_TEXTURE, btnX, btnY, 16, 16, 16f, 16f, 16, 16, 128, 128);
-        }
+        layer1Widgets.add(0, eraWidget);
+        savedEraOpen = true;
+        eraClosed = false;
+    }
+
+    private void drawReopenButton(GuiGraphics g, int btnX, int btnY, int mx, int my, float u, float v) {
+        boolean hover = mx >= btnX && mx < btnX + 16 && my >= btnY && my < btnY + 16;
+        if (hover) g.fill(btnX, btnY, btnX + 16, btnY + 16, DraggableWidget.HOVER_COLOR);
+        g.blit(ICONS_TEXTURE, btnX, btnY, 16, 16, u, v, 16, 16, 128, 128);
     }
 
     private TownHubTypes.TownHubTabContext buildTabContext() {
@@ -1118,7 +1091,8 @@ public class TownHubScreen extends AbstractContainerScreen<TownHubMenu> {
             constructionTab.getBuildingCatalog(),
             maxUpgradeLevel,
             activeEntryIds,
-            autoUpgradeEnabled
+            autoUpgradeEnabled,
+            buildPriority
         );
     }
 }

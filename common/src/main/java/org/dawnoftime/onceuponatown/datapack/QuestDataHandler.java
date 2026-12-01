@@ -1,5 +1,6 @@
 package org.dawnoftime.onceuponatown.datapack;
 
+import org.dawnoftime.onceuponatown.Ids;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
@@ -32,7 +33,7 @@ public class QuestDataHandler {
             .forEach((location, resource) -> {
                 try (InputStreamReader reader = new InputStreamReader(resource.open())) {
                     JsonObject json = GSON.fromJson(reader, JsonObject.class);
-                    QuestDef def = parseDef(json);
+                    QuestDef def = parseDef(location.getNamespace(), json);
                     REGISTRY.put(def.id(), def);
                 } catch (Exception e) {
                     LOGGER.error("[OUAT] Failed to load quest def {}: {}", location, e.getMessage());
@@ -40,8 +41,8 @@ public class QuestDataHandler {
             });
     }
 
-    private static QuestDef parseDef(JsonObject json) {
-        String id = json.get("id").getAsString();
+    private static QuestDef parseDef(String culture, JsonObject json) {
+        String id = Ids.own(culture, json.get("id").getAsString());
         String type = json.has("type") ? json.get("type").getAsString() : "TASK";
         String titleKey = json.get("title").getAsString();
         String descKey = json.get("description").getAsString();
@@ -57,7 +58,7 @@ public class QuestDataHandler {
                 JsonObject c = el.getAsJsonObject();
                 conditions.add(new QuestDef.ConditionTemplate(
                     c.get("type").getAsString(),
-                    c.has("item") ? c.get("item").getAsString() : null,
+                    c.has("item") ? JobConfigParser.parseResourceId(c, "item") : null,
                     c.has("required") ? c.get("required").getAsInt() : 0,
                     c.has("send_to_stock") && c.get("send_to_stock").getAsBoolean()
                 ));
@@ -70,7 +71,7 @@ public class QuestDataHandler {
                 JsonObject r = el.getAsJsonObject();
                 rewards.add(new QuestDef.RewardTemplate(
                     r.get("type").getAsString(),
-                    r.has("item") ? r.get("item").getAsString() : null,
+                    r.has("item") ? JobConfigParser.parseResourceId(r, "item") : null,
                     r.has("amount") ? r.get("amount").getAsInt() : 0
                 ));
             }
@@ -86,23 +87,23 @@ public class QuestDataHandler {
 
         QuestDef.Prerequisites prerequisites = QuestDef.Prerequisites.NONE;
         if (json.has("prerequisites")) {
-            prerequisites = parsePrerequisites(json.getAsJsonObject("prerequisites"));
+            prerequisites = parsePrerequisites(culture, json.getAsJsonObject("prerequisites"));
         }
 
         String targetBuildingDefId = json.has("target_building_def_id")
-            ? json.get("target_building_def_id").getAsString() : null;
+            ? Ids.of(culture, json.get("target_building_def_id").getAsString()) : null;
 
         return new QuestDef(id, type, titleKey, descKey, conditions, rewards, refreshIntervalTicks, prerequisites, targetBuildingDefId);
     }
 
-    private static QuestDef.Prerequisites parsePrerequisites(JsonObject json) {
+    private static QuestDef.Prerequisites parsePrerequisites(String culture, JsonObject json) {
         int minEra = json.has("min_era") ? json.get("min_era").getAsInt() : 0;
         int maxEra = json.has("max_era") ? json.get("max_era").getAsInt() : Integer.MAX_VALUE;
 
         List<String> requiredBuildings = new ArrayList<>();
         if (json.has("required_buildings")) {
             for (JsonElement el : json.getAsJsonArray("required_buildings")) {
-                requiredBuildings.add(el.getAsString());
+                requiredBuildings.add(Ids.of(culture, el.getAsString()));
             }
         }
 
@@ -112,7 +113,7 @@ public class QuestDataHandler {
         List<String> requiredOrientations = new ArrayList<>();
         if (json.has("required_orientations")) {
             for (JsonElement el : json.getAsJsonArray("required_orientations")) {
-                requiredOrientations.add(el.getAsString());
+                requiredOrientations.add(Ids.of(culture, el.getAsString()));
             }
         }
 
@@ -120,7 +121,7 @@ public class QuestDataHandler {
         if (json.has("stock_conditions")) {
             for (JsonElement el : json.getAsJsonArray("stock_conditions")) {
                 JsonObject sc = el.getAsJsonObject();
-                String item = sc.get("item").getAsString();
+                String item = JobConfigParser.parseResourceId(sc, "item");
                 int min = sc.has("min") ? sc.get("min").getAsInt() : 0;
                 int max = sc.has("max") ? sc.get("max").getAsInt() : Integer.MAX_VALUE;
                 stockConditions.add(new QuestDef.StockCondition(item, min, max));

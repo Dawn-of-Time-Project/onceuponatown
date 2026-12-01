@@ -17,8 +17,10 @@ import org.dawnoftime.onceuponatown.client.gui.tooltip.BuildingProductionTooltip
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientBuildingProductionTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientContractTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientItemAndTitleTooltip;
+import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientMedalTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ContractTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ItemAndTitleTooltip;
+import org.dawnoftime.onceuponatown.client.gui.tooltip.MedalTooltip;
 import org.dawnoftime.onceuponatown.client.model.NpcModel;
 import org.dawnoftime.onceuponatown.client.renderer.NpcRenderer;
 import org.dawnoftime.onceuponatown.client.screen.TownHubScreen;
@@ -31,6 +33,7 @@ import org.dawnoftime.onceuponatown.network.C2SQueueBuildingPacket;
 import org.dawnoftime.onceuponatown.network.C2SRemoveQueuedBuildingPacket;
 import org.dawnoftime.onceuponatown.network.C2SUpgradeBuildingPacket;
 import org.dawnoftime.onceuponatown.network.C2SRepairBuildingPacket;
+import org.dawnoftime.onceuponatown.network.C2SDemolishBuildingPacket;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
 import org.dawnoftime.onceuponatown.registry.MenuRegistry;
 
@@ -69,6 +72,8 @@ public class OuatForgeClient {
                 OuatForge.CHANNEL.sendToServer(new C2SUpgradeBuildingPacket(pos, worldPosLong));
             NetworkHelper.sendRepairBuildingPacket = (pos, worldPosLong) ->
                 OuatForge.CHANNEL.sendToServer(new C2SRepairBuildingPacket(pos, worldPosLong));
+            NetworkHelper.sendDemolishBuildingPacket = (pos, worldPosLong) ->
+                OuatForge.CHANNEL.sendToServer(new C2SDemolishBuildingPacket(pos, worldPosLong));
             NetworkHelper.sendSelectEraPathPacket = (pos, pathId) ->
                 OuatForge.CHANNEL.sendToServer(new C2SSelectEraPathPacket(pos, pathId));
             NetworkHelper.sendDepositPacket = pos ->
@@ -78,6 +83,7 @@ public class OuatForgeClient {
             OuatForge.wireVerifyClearancePacket();
             OuatForge.wireToggleChatBroadcastPacket();
             OuatForge.wireToggleAutoUpgradePacket();
+            OuatForge.wireCycleBuildPriorityPacket();
             OuatForge.wireRequestNbtPacket();
             OuatForge.wireCancelContractPacket();
             OuatForge.wireClaimMedalPacket();
@@ -89,5 +95,6 @@ public class OuatForgeClient {
         event.register(ItemAndTitleTooltip.class, ClientItemAndTitleTooltip::new);
         event.register(BuildingProductionTooltip.class, ClientBuildingProductionTooltip::new);
         event.register(ContractTooltip.class, ClientContractTooltip::new);
+        event.register(MedalTooltip.class, ClientMedalTooltip::new);
     }
 }

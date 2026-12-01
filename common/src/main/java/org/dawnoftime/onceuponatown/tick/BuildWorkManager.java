@@ -18,11 +18,13 @@ import org.dawnoftime.onceuponatown.entity.Npc;
 import org.dawnoftime.onceuponatown.entity.ai.builder.BuildGoal;
 import org.dawnoftime.onceuponatown.entity.ai.builder.BuildTask;
 import org.dawnoftime.onceuponatown.entity.ai.builder.BuilderJob;
+import org.dawnoftime.onceuponatown.entity.ai.builder.DemolitionAction;
 import org.dawnoftime.onceuponatown.entity.ai.builder.NewBuildAction;
 import org.dawnoftime.onceuponatown.entity.ai.builder.RepairAction;
 import org.dawnoftime.onceuponatown.entity.ai.builder.UpgradeAction;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
 import org.dawnoftime.onceuponatown.town.ActiveBuildState;
+import org.dawnoftime.onceuponatown.town.BuildProgress;
 import org.dawnoftime.onceuponatown.town.BuildingDef;
 import org.dawnoftime.onceuponatown.town.ConnectionPoint;
 import org.dawnoftime.onceuponatown.town.LevelTowns;
@@ -75,7 +77,6 @@ public class BuildWorkManager {
     public static boolean tryAssignOne(Town town, ServerLevel level, Npc npc, BuilderJob job,
                                        BlockPos anchorPos, long gameTime) {
         List<ConnectionPoint> freePoints = town.getAvailableConnectionPoints();
-        if (freePoints.isEmpty()) return false;
 
         List<BoundingBox> occupied = town.getOccupiedBoxes();
         long anchorKey = anchorPos.asLong();
@@ -109,7 +110,7 @@ public class BuildWorkManager {
             int slot = e.getKey();
             ActiveBuildState saved = e.getValue();
 
-            UUID builderId = town.getNpcAtSlot("builder", slot);
+            UUID builderId = town.getNpcAtSlot(town.getBuilderJobId(), slot);
             if (builderId == null) {
                 LOGGER.debug("[OUAT-RESUME] slot={} no builderUUID registered", slot);
                 continue;
@@ -121,7 +122,7 @@ public class BuildWorkManager {
                 continue;
             }
 
-            BuilderJob job = npc.getBuilderJob();
+            BuilderJob job = npc.getNpcJob() instanceof BuilderJob bj ? bj : null;
             if (job == null || !job.isAvailableForAssignment()) {
                 if (job != null) {
                     LOGGER.debug("[OUAT-RESUME] slot={} builder {} not ready  baseState={}",
@@ -146,11 +147,6 @@ public class BuildWorkManager {
                 continue;
             }
 
-            // Re-mark upgrade as in-progress so no other builder picks it up.
-            if (entry instanceof QueueEntry.Upgrade u) {
-                town.addUnderUpgrade(u.buildingWorldPos());
-            }
-
             job.receiveAssignment(resumed, entry);
         }
     }
@@ -172,15 +168,25 @@ public class BuildWorkManager {
 
         boolean anyBlocked = false;
 
+        // Strict builder priority: while an unassigned entry of the preferred kind remains,
+        // entries of the other kind are never handed out (repairs are always neutral).
+        int priority = town.getBuildPriority();
+        boolean holdUpgrades = priority == 1 && hasPendingEntry(town, queue, true);
+        boolean holdBuilds   = priority == 2 && hasPendingEntry(town, queue, false);
+
         for (int i = 0; i < queue.size(); i++) {
             QueueEntry entry = queue.get(i);
 
             if (entry instanceof QueueEntry.NewBuild nb && nb.planned()) continue;
             if (entry instanceof QueueEntry.Upgrade u && u.planned()) continue;
+            if (holdUpgrades && entry instanceof QueueEntry.Upgrade) continue;
+            if (holdBuilds && entry instanceof QueueEntry.NewBuild) continue;
+            // Only a new building needs a free connection.
+            if (freePoints.isEmpty() && entry instanceof QueueEntry.NewBuild) continue;
 
             if (entry instanceof QueueEntry.Upgrade upgradeEntry) {
-                if (town.isUnderUpgrade(upgradeEntry.buildingWorldPos())) {
-                    LOGGER.debug("[OUAT-QUEUE] entry[{}] Upgrade:{} skipped (already under upgrade)", i, upgradeEntry.defId());
+                if (town.isQueueEntryAssigned(upgradeEntry.entryId()) || town.isUnderUpgrade(upgradeEntry.buildingWorldPos())) {
+                    LOGGER.debug("[OUAT-QUEUE] entry[{}] Upgrade:{} skipped (already assigned or building busy)", i, upgradeEntry.defId());
                     continue;
                 }
 
@@ -196,16 +202,18 @@ public class BuildWorkManager {
                     return PlaceScanResult.STARTED;
                 }
 
-                int slot = town.getNpcSlot("builder", npc.getUUID());
+                BuildProgress progress = new BuildProgress();
+                int slot = town.getNpcSlot(town.getBuilderJobId(), npc.getUUID());
                 if (slot >= 0) {
                     BlockPos upgradeEntryPos = building.entryPos != null ? building.entryPos : building.worldPos;
                     town.setActiveBuild(slot, new ActiveBuildState(
                         upgradeEntry.defId(), building.worldPos, building.rotation,
                         BlockPos.ZERO, Direction.NORTH, "", upgradeEntryPos,
-                        List.of(), null, upgradeEntry.entryId(), upgradeEntry.fromLevel()));
+                        List.of(), null, upgradeEntry.entryId(), upgradeEntry.fromLevel(), progress));
                     LevelTowns.get(level).markDirty();
                 }
-                BuildTask goal = new BuildGoal(npc, new UpgradeAction(building, def, upgradeEntry.fromLevel(), town, level));
+                BuildTask goal = new BuildGoal(npc,
+                    new UpgradeAction(building, def, upgradeEntry.fromLevel(), town, level, progress));
                 job.receiveAssignment(goal, entry);
                 TownLogEntry log = new TownLogEntry(TownLogType.UPGRADE_START, upgradeEntry.defId(), gameTime);
                 town.addLogEntry(log);
@@ -216,9 +224,7 @@ public class BuildWorkManager {
             }
 
             if (entry instanceof QueueEntry.Repair repairEntry) {
-                boolean alreadyAssigned = town.getActiveBuilds().values().stream()
-                    .anyMatch(abs -> abs.queueEntryId() == repairEntry.entryId());
-                if (alreadyAssigned) continue;
+                if (town.isQueueEntryAssigned(repairEntry.entryId())) continue;
                 if (town.isUnderUpgrade(repairEntry.buildingWorldPos())) {
                     LOGGER.debug("[OUAT-QUEUE] entry[{}] Repair:{} skipped (building under upgrade)", i, repairEntry.defId());
                     continue;
@@ -236,13 +242,13 @@ public class BuildWorkManager {
                     return PlaceScanResult.STARTED;
                 }
 
-                int slot = town.getNpcSlot("builder", npc.getUUID());
+                int slot = town.getNpcSlot(town.getBuilderJobId(), npc.getUUID());
                 if (slot >= 0) {
                     BlockPos repairEntryPos = building.entryPos != null ? building.entryPos : building.worldPos;
                     town.setActiveBuild(slot, new ActiveBuildState(
                         repairEntry.defId(), building.worldPos, building.rotation,
                         BlockPos.ZERO, Direction.NORTH, "", repairEntryPos,
-                        List.of(), null, repairEntry.entryId(), -2));
+                        List.of(), null, repairEntry.entryId(), -2, new BuildProgress()));
                     LevelTowns.get(level).markDirty();
                 }
                 BuildTask goal = new BuildGoal(npc, new RepairAction(building, def, town, level));
@@ -252,10 +258,40 @@ public class BuildWorkManager {
                 return PlaceScanResult.STARTED;
             }
 
+            if (entry instanceof QueueEntry.Demolish demolish) {
+                // A demolition waits for the work in progress on its building.
+                if (town.isQueueEntryAssigned(demolish.entryId()) || town.hasActiveBuildAt(demolish.buildingWorldPos())) continue;
+
+                PlacedBuilding building = demolish.started()
+                    ? town.findDemolitionSite(demolish.buildingWorldPos())
+                    : town.findBuilding(demolish.buildingWorldPos());
+                BuildingDef def = BuildingDataHandler.get(demolish.defId()).orElse(null);
+
+                if (building == null || def == null) {
+                    // The construction it targeted was abandoned.
+                    town.consumeQueueEntry(entry);
+                    LevelTowns.get(level).markDirty();
+                    NetworkHelper.pushBuildingListToWatchers(level, town, anchorPos);
+                    continue;
+                }
+
+                int slot = town.getNpcSlot(town.getBuilderJobId(), npc.getUUID());
+                if (slot >= 0) {
+                    BlockPos siteEntryPos = building.entryPos != null ? building.entryPos : building.worldPos;
+                    town.setActiveBuild(slot, new ActiveBuildState(
+                        def.id, building.worldPos, building.rotation,
+                        BlockPos.ZERO, Direction.NORTH, "", siteEntryPos,
+                        List.of(), null, demolish.entryId(), ActiveBuildState.DEMOLITION, new BuildProgress()));
+                    LevelTowns.get(level).markDirty();
+                }
+                job.receiveAssignment(new BuildGoal(npc,
+                    new DemolitionAction(building, def, demolish.entryId(), town, level)), entry);
+                NetworkHelper.pushBuildingListToWatchers(level, town, anchorPos);
+                return PlaceScanResult.STARTED;
+            }
+
             if (entry instanceof QueueEntry.NewBuild newBuild) {
-                boolean alreadyAssigned = town.getActiveBuilds().values().stream()
-                    .anyMatch(abs -> abs.queueEntryId() == newBuild.entryId());
-                if (alreadyAssigned) continue;
+                if (town.isQueueEntryAssigned(newBuild.entryId())) continue;
                 String defId = newBuild.defId();
                 BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
                 if (def == null) {
@@ -292,16 +328,18 @@ public class BuildWorkManager {
                     PlacementOutcome outcome = attemptPlacement(level, corrected, occupied, def);
                     if (outcome.succeeded()) {
                         PlacementSuccess s = outcome.success();
-                        town.useConnection(point);
+                        town.useConnection(point, s.pos());
                         LevelTowns.get(level).markDirty();
+                        BuildProgress progress = new BuildProgress();
                         BuildTask goal = new BuildGoal(npc, new NewBuildAction(
-                            def, corrected, s.pos(), s.rotation(), s.entryConnectorWorldPos(), List.of(), town));
+                            def, corrected, s.pos(), s.rotation(), s.entryConnectorWorldPos(), List.of(), town, progress));
                         if (s.bb() != null) town.addUnderConstruction(def.id, s.pos(), s.bb(), s.rotation());
-                        int slot = town.getNpcSlot("builder", npc.getUUID());
+                        int slot = town.getNpcSlot(town.getBuilderJobId(), npc.getUUID());
                         if (slot >= 0) {
                             town.setActiveBuild(slot, new ActiveBuildState(
                                 def.id, s.pos(), s.rotation(), corrected.pos(), corrected.direction(),
-                                corrected.targetName(), s.entryConnectorWorldPos(), List.of(), defId, entry.entryId(), -1));
+                                corrected.targetName(), s.entryConnectorWorldPos(), List.of(), defId, entry.entryId(), -1,
+                                progress));
                             LevelTowns.get(level).markDirty();
                         }
                         job.receiveAssignment(goal, entry);
@@ -327,6 +365,19 @@ public class BuildWorkManager {
         return anyBlocked ? PlaceScanResult.BLOCKED : PlaceScanResult.NOTHING;
     }
 
+    // True if the queue holds an entry of the given kind that no builder has taken yet.
+    private static boolean hasPendingEntry(Town town, List<QueueEntry> queue, boolean newBuilds) {
+        for (QueueEntry e : queue) {
+            if (newBuilds && e instanceof QueueEntry.NewBuild nb) {
+                if (!nb.planned() && !town.isQueueEntryAssigned(nb.entryId())) return true;
+            } else if (!newBuilds && e instanceof QueueEntry.Upgrade u) {
+                if (!u.planned() && !town.isQueueEntryAssigned(u.entryId())
+                        && !town.isUnderUpgrade(u.buildingWorldPos())) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean tryAssignStreetExpansion(
             Town town, ServerLevel level, Npc npc, BuilderJob job,
             List<ConnectionPoint> freePoints, List<BoundingBox> occupied,
@@ -345,7 +396,6 @@ public class BuildWorkManager {
         if (streetCps.isEmpty() || streetCandidates.isEmpty()) {
             LOGGER.info("[OUAT-STREET] expansion blocked  streetCPs={} streetCandidates={}",
                 streetCps.size(), streetCandidates.size());
-            checkVillageFull(town, level, anchorPos, gameTime);
             return false;
         }
         LOGGER.debug("[OUAT-STREET] attempting expansion  streetCPs={} candidates={} preferred={} fallback={}",
@@ -377,22 +427,24 @@ public class BuildWorkManager {
                     PlacementOutcome outcome = attemptPlacement(level, corrected, occupied, candidate);
                     if (outcome.succeeded()) {
                         PlacementSuccess s = outcome.success();
-                        town.useConnection(chosen);
+                        town.useConnection(chosen, s.pos());
                         LevelTowns.get(level).markDirty();
+                        BuildProgress progress = new BuildProgress();
                         BuildTask goal = new BuildGoal(npc, new NewBuildAction(
                             candidate, corrected, s.pos(), s.rotation(), s.entryConnectorWorldPos(),
-                            candidate.constructionCost, town));
+                            candidate.constructionCost, town, progress));
                         if (s.bb() != null) town.addUnderConstruction(candidate.id, s.pos(), s.bb(), s.rotation());
-                        int slot = town.getNpcSlot("builder", npc.getUUID());
+                        int slot = town.getNpcSlot(town.getBuilderJobId(), npc.getUUID());
                         if (slot >= 0) {
                             town.setActiveBuild(slot, new ActiveBuildState(
                                 candidate.id, s.pos(), s.rotation(), corrected.pos(), corrected.direction(),
-                                corrected.targetName(), s.entryConnectorWorldPos(), candidate.constructionCost, null, -1L, -1));
+                                corrected.targetName(), s.entryConnectorWorldPos(), candidate.constructionCost, null, -1L, -1,
+                                progress));
                             LevelTowns.get(level).markDirty();
                         }
                         job.receiveAssignment(goal, null);
                         LOGGER.info("[OUAT-STREET] ASSIGNED road:{} to builder {} slot={} at {}",
-                            candidate.id, npc.getUUID(), town.getNpcSlot("builder", npc.getUUID()), s.pos());
+                            candidate.id, npc.getUUID(), town.getNpcSlot(town.getBuilderJobId(), npc.getUUID()), s.pos());
                         TownLogEntry log = new TownLogEntry(TownLogType.BUILD_START, candidate.id, gameTime);
                         town.addLogEntry(log);
                         LevelTowns.get(level).markDirty();
@@ -404,17 +456,7 @@ public class BuildWorkManager {
             }
         }
 
-        checkVillageFull(town, level, anchorPos, gameTime);
         return false;
-    }
-
-    private static void checkVillageFull(Town town, ServerLevel level, BlockPos anchorPos, long gameTime) {
-        if (town.checkVillageFullTransition()) {
-            TownLogEntry fullLog = new TownLogEntry(TownLogType.VILLAGE_FULL, "", gameTime);
-            town.addLogEntry(fullLog);
-            LevelTowns.get(level).markDirty();
-            NetworkHelper.pushLogEntryToWatchers(level, town, anchorPos, fullLog);
-        }
     }
 
     private static boolean offersNeededConnector(ServerLevel level, BuildingDef road, Set<String> neededPools) {

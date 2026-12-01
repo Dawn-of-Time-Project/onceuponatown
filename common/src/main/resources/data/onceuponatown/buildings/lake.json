@@ -4,6 +4,7 @@
   "entry_pool": "onceuponatown:jobs",
   "icon_item": "minecraft:lily_pad",
   "category": "naturals",
+  "meal_spot": true,
   "weight": 1,
 
   "construction_cost": [

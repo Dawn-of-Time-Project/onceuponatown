@@ -4,6 +4,7 @@
   "entry_pool": "onceuponatown:gardens",
   "icon_item": "minecraft:oak_leaves",
   "category": "gardens",
+  "meal_spot": true,
   "weight": 3,
 
   "production_bonus": 0.03,

@@ -1,9 +1,12 @@
 package org.dawnoftime.onceuponatown.datapack;
 
-import net.minecraft.server.MinecraftServer;
+import java.util.Map;
+import java.util.HashMap;
+import com.google.gson.JsonObject;
 import org.dawnoftime.onceuponatown.entity.ai.ActivityDef;
 import org.dawnoftime.onceuponatown.entity.ai.shared.SleepConfig;
 import org.dawnoftime.onceuponatown.entity.ai.shared.StandJobConfig;
+import org.dawnoftime.onceuponatown.entity.ai.shared.TradeSettings;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -19,10 +22,12 @@ public class MerchantConfigDataHandler {
         // Stand type the merchant occupies in its work building. Null = fall back to block scan (legacy).
         public final @Nullable String workStandType;
         public final List<ActivityDef> secondaryActivities;
+        public final TradeSettings trade;
 
         public Config(double walkSpeed, List<String> workBuildings,
                       List<String> restBuildings, int bedtime, int wakeupTime,
-                      @Nullable String workStandType, List<ActivityDef> secondaryActivities) {
+                      @Nullable String workStandType, List<ActivityDef> secondaryActivities,
+                      TradeSettings trade) {
             this.walkSpeed = walkSpeed;
             this.workBuildings = workBuildings;
             this.restBuildings = restBuildings;
@@ -30,6 +35,7 @@ public class MerchantConfigDataHandler {
             this.wakeupTime = wakeupTime;
             this.workStandType = workStandType;
             this.secondaryActivities = secondaryActivities;
+            this.trade = trade;
         }
 
         @Override public int getBedtime()                          { return bedtime; }
@@ -41,22 +47,22 @@ public class MerchantConfigDataHandler {
         @Override public List<ActivityDef> getSecondaryActivities(){ return secondaryActivities; }
     }
 
-    private static Config loaded = null;
+    private static final Map<String, Config> configs = new HashMap<>();
 
-    public static Config get() { return loaded; }
+    public static Config get(String jobId) { return configs.get(jobId); }
 
-    public static void reload(MinecraftServer server) {
-        JobConfigParser.reload(server, "jobs/merchant.json", "merchant",
-            json -> new Config(
-                json.get("walk_speed").getAsDouble(),
-                JobConfigParser.parseStringList(json, "work_buildings"),
-                JobConfigParser.parseStringList(json, "rest_buildings"),
-                JobConfigParser.optInt(json, "bedtime", -1),
-                JobConfigParser.optInt(json, "wakeup_time", -1),
-                json.has("work_stand_type") ? json.get("work_stand_type").getAsString() : null,
-                JobConfigParser.parseSecondaryActivities(json)
-            ),
-            c -> loaded = c
-        );
+    public static void clear() { configs.clear(); }
+
+    public static void load(String jobId, JsonObject json) {
+        configs.put(jobId, new Config(
+            json.get("walk_speed").getAsDouble(),
+            JobConfigParser.parseIdList(jobId, json, "work_buildings"),
+            JobConfigParser.parseIdList(jobId, json, "rest_buildings"),
+            JobConfigParser.optInt(json, "bedtime", -1),
+            JobConfigParser.optInt(json, "wakeup_time", -1),
+            json.has("work_stand_type") ? json.get("work_stand_type").getAsString() : null,
+            JobConfigParser.parseSecondaryActivities(jobId, json),
+            JobConfigParser.parseTrade(jobId, json)
+        ));
     }
 }

@@ -1,6 +1,7 @@
 package org.dawnoftime.onceuponatown.entity.ai.shared;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -8,6 +9,8 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.phys.Vec3;
 import org.dawnoftime.onceuponatown.entity.Npc;
@@ -18,14 +21,12 @@ import org.dawnoftime.onceuponatown.town.StandSlot;
 import org.dawnoftime.onceuponatown.town.Town;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.world.entity.player.Player;
 
 /**
  * Shared controller for secondary NPC activities.
  * Handles building selection, block scanning, navigation, animation, and cleanup.
- * Jobs call tryStart() when idle, tick() each frame, and cancel() on interruption.
+ * Jobs call startWith() when assigned, tick() each frame, and cancel() on interruption.
  *
  * Two navigation modes:
  *  - Block scan: targetBlock != null -> scans building BB, navigates to found block.
@@ -40,146 +41,81 @@ public class SecondaryActivityController {
 
     // Stand mode state (active when current.controller == null)
     private @Nullable BlockPos currentStandPos = null;
-    private @Nullable BuildingEntryNav currentStandEntryNav = null;
-    private @Nullable GoToPosition standNav = null;
+    private @Nullable EntryThenTargetNav standWalk = null;
     private boolean standArrived = false;
     private @Nullable Runnable standReleaser = null;
 
     // When the navigation target is offset to the front face of a directional block, this holds the actual block pos.
     private @Nullable BlockPos facingBlockPos = null;
 
-    /**
-     * Picks a random eligible activity from the pool and starts it.
-     * Returns true if an activity was started; false if no eligible candidate exists.
-     */
-    public boolean tryStart(Town town, Npc npc, List<ActivityDef> pool) {
-        if (pool.isEmpty()) return false;
-        if (!(npc.level() instanceof ServerLevel level)) return false;
+    // Created once per activity, reused on every tick.
+    private @Nullable BuildingBlockController.BlockScanner blockScanner = null;
 
-        List<ActivityDef> candidateDefs = new ArrayList<>();
-        List<PlacedBuilding> candidateBuildings = new ArrayList<>();
-        for (PlacedBuilding building : town.getBuildings()) {
-            if (building.bb == null) continue;
-            for (ActivityDef def : pool) {
-                if (!def.requiredBuilding().equals(building.defId)) continue;
-                // Stand-mode activities skip block scan validation; stand availability is checked at start time.
-                if (def.standType() == null && def.targetBlock() != null) {
-                    Block block = BuiltInRegistries.BLOCK.getOptional(new ResourceLocation(def.targetBlock())).orElse(null);
-                    if (block == null) continue;
-                    boolean found = false;
-                    BoundingBox bb = building.bb;
-                    outer:
-                    for (int bx = bb.minX(); bx <= bb.maxX(); bx++)
-                        for (int by = bb.minY(); by <= bb.maxY(); by++)
-                            for (int bz = bb.minZ(); bz <= bb.maxZ(); bz++) {
-                                if (level.getBlockState(new BlockPos(bx, by, bz)).is(block)) {
-                                    found = true;
-                                    break outer;
-                                }
-                            }
-                    if (!found) continue;
+    // Finds the block the activity works on, the nearest one to the NPC, or the building center when none is set.
+    private @Nullable BlockPos scanActivityBlock(Npc npc, ServerLevel lvl, PlacedBuilding building) {
+        String blockId = current.def.targetBlock();
+        if (blockId == null) {
+            BoundingBox bb = building.bb;
+            return new BlockPos((bb.minX() + bb.maxX()) / 2, bb.minY(), (bb.minZ() + bb.maxZ()) / 2);
+        }
+        Block block = BuiltInRegistries.BLOCK.getOptional(new ResourceLocation(blockId)).orElse(null);
+        if (block == null) return null;
+        BoundingBox bb = building.bb;
+        BlockPos found = null;
+        double bestDist = Double.MAX_VALUE;
+        for (int bx = bb.minX(); bx <= bb.maxX(); bx++)
+            for (int by = bb.minY(); by <= bb.maxY(); by++)
+                for (int bz = bb.minZ(); bz <= bb.maxZ(); bz++) {
+                    BlockPos p = new BlockPos(bx, by, bz);
+                    if (lvl.getBlockState(p).is(block)) {
+                        double d = npc.distanceToSqr(Vec3.atCenterOf(p));
+                        if (d < bestDist) { bestDist = d; found = p; }
+                    }
                 }
-                candidateDefs.add(def);
-                candidateBuildings.add(building);
+        if (found != null) {
+            BlockPos front = getFacingFrontPos(lvl, found);
+            if (front != null) {
+                facingBlockPos = found;
+                return front;
             }
         }
-        if (candidateDefs.isEmpty()) return false;
-
-        int idx = npc.getRandom().nextInt(candidateDefs.size());
-        ActivityDef def = candidateDefs.get(idx);
-        PlacedBuilding building = candidateBuildings.get(idx);
-
         facingBlockPos = null;
-
-        // Stand mode: acquire a slot before committing to the activity.
-        if (def.standType() != null) {
-            StandSlot slot = town.acquireStand(building.defId, def.standType(), npc.getUUID());
-            if (slot == null) return false;
-            currentStandPos = slot.position;
-            standNav = null;
-            standArrived = false;
-            standReleaser = () -> town.releaseStand(npc.getUUID());
-            current = new ActivityInstance(def, building, null);
-        } else {
-            current = new ActivityInstance(def, building, new BuildingBlockController(npc));
-        }
-
-        if (!def.heldItem().equals("minecraft:air")) {
-            BuiltInRegistries.ITEM.getOptional(new ResourceLocation(def.heldItem()))
-                .ifPresent(item -> npc.holdInMainHand(new ItemStack(item)));
-        }
-        performTicks = 0;
-        return true;
+        return found;
     }
 
     /**
      * Drives the active activity for one tick.
      * Cancels automatically and returns NOT_FOUND when the building disappears or the target block is gone.
      */
-    public Result tick(ServerLevel level, Town town, Npc npc, double walkSpeed, @Nullable Player cachedLookPlayer) {
+    public Result tick(ServerLevel level, Town town, Npc npc, double walkSpeed, boolean lookingAtPlayer) {
         if (current == null) return Result.NOT_FOUND;
 
         // Stand mode: navigate to building entry first, then to the stand position.
         if (current.controller == null) {
             if (!standArrived) {
-                if (currentStandEntryNav == null && standNav == null) {
-                    currentStandEntryNav = new BuildingEntryNav(
-                        npc,
-                        BuildingEntryNav.resolveEntryPos(level, current.targetBuilding),
-                        walkSpeed
-                    );
+                if (standWalk == null) {
+                    standWalk = new EntryThenTargetNav(
+                        NavOrder.exact(npc, BuildingEntryNav.resolveEntryPos(level, current.targetBuilding), walkSpeed, "activity_building_entry"),
+                        () -> NavOrder.exact(npc, currentStandPos, walkSpeed, "activity_stand"));
                 }
-                if (currentStandEntryNav != null) {
-                    if (!currentStandEntryNav.tick()) return Result.RUNNING;
-                    currentStandEntryNav = null;
-                    standNav = new GoToPosition(npc, currentStandPos, walkSpeed);
+                EntryThenTargetNav.State s = standWalk.tick();
+                if (s == EntryThenTargetNav.State.PENDING) return Result.RUNNING;
+                if (s == EntryThenTargetNav.State.BLOCKED) {
+                    cancel(npc);
+                    return Result.NOT_FOUND;
                 }
-                if (standNav != null) {
-                    if (!standNav.tick()) return Result.RUNNING;
-                    standArrived = true;
-                    standNav = null;
-                }
+                standArrived = true;
+                standWalk = null;
                 return Result.RUNNING;
             }
-            tickPerforming(npc, level, cachedLookPlayer);
+            tickPerforming(npc, level, lookingAtPlayer);
             return Result.RUNNING;
         }
 
         // Block-scan mode.
-        BuildingBlockController.BlockScanner scanner = (lvl, building) -> {
-            String blockId = current.def.targetBlock();
-            if (blockId == null) {
-                BoundingBox bb = building.bb;
-                return new BlockPos((bb.minX() + bb.maxX()) / 2, bb.minY(), (bb.minZ() + bb.maxZ()) / 2);
-            }
-            Block block = BuiltInRegistries.BLOCK.getOptional(new ResourceLocation(blockId)).orElse(null);
-            if (block == null) return null;
-            BoundingBox bb = building.bb;
-            BlockPos found = null;
-            double bestDist = Double.MAX_VALUE;
-            for (int bx = bb.minX(); bx <= bb.maxX(); bx++)
-                for (int by = bb.minY(); by <= bb.maxY(); by++)
-                    for (int bz = bb.minZ(); bz <= bb.maxZ(); bz++) {
-                        BlockPos p = new BlockPos(bx, by, bz);
-                        if (lvl.getBlockState(p).is(block)) {
-                            double d = npc.distanceToSqr(Vec3.atCenterOf(p));
-                            if (d < bestDist) { bestDist = d; found = p; }
-                        }
-                    }
-            if (found != null) {
-                BlockPos front = getFacingFrontPos(lvl, found);
-                if (front != null) {
-                    facingBlockPos = found;
-                    return front;
-                }
-            }
-            facingBlockPos = null;
-            return found;
-        };
-
         BuildingBlockController.Result r = current.controller.tick(
-            level, town, List.of(current.def.requiredBuilding()), walkSpeed, current.def.workReach(), scanner);
-        if (r == BuildingBlockController.Result.PERFORMING) tickPerforming(npc, level, cachedLookPlayer);
+            level, town, List.of(current.def.requiredBuilding()), walkSpeed, current.def.workReach(), blockScanner);
+        if (r == BuildingBlockController.Result.PERFORMING) tickPerforming(npc, level, lookingAtPlayer);
         if (r == BuildingBlockController.Result.NOT_FOUND) { cancel(npc); return Result.NOT_FOUND; }
         return Result.RUNNING;
     }
@@ -196,7 +132,7 @@ public class SecondaryActivityController {
             StandSlot slot = town.acquireStand(building.defId, def.standType(), npc.getUUID());
             if (slot == null) return;
             currentStandPos = slot.position;
-            standNav = null;
+            standWalk = null;
             standArrived = false;
             standReleaser = () -> town.releaseStand(npc.getUUID());
             current = new ActivityInstance(def, building, null);
@@ -218,11 +154,12 @@ public class SecondaryActivityController {
                 if (!found) return;
             }
             current = new ActivityInstance(def, building, new BuildingBlockController(npc));
+            blockScanner = (lvl, b) -> scanActivityBlock(npc, lvl, b);
         }
         if (!def.heldItem().equals("minecraft:air")) {
-            net.minecraft.core.registries.BuiltInRegistries.ITEM
-                .getOptional(new net.minecraft.resources.ResourceLocation(def.heldItem()))
-                .ifPresent(item -> npc.holdInMainHand(new net.minecraft.world.item.ItemStack(item)));
+            BuiltInRegistries.ITEM
+                .getOptional(new ResourceLocation(def.heldItem()))
+                .ifPresent(item -> npc.holdInMainHand(new ItemStack(item)));
         }
         performTicks = 0;
     }
@@ -235,8 +172,7 @@ public class SecondaryActivityController {
             standReleaser = null;
         }
         currentStandPos = null;
-        currentStandEntryNav = null;
-        standNav = null;
+        standWalk = null;
         standArrived = false;
         if (current.controller != null) {
             if (current.def.animationType() == AnimationType.SMELT
@@ -248,12 +184,22 @@ public class SecondaryActivityController {
         }
         facingBlockPos = null;
         npc.freeHands();
+        npc.cancelNavOrder();
         npc.getNavigation().stop();
         current = null;
+        blockScanner = null;
         performTicks = 0;
     }
 
     public boolean isActive() { return current != null; }
+
+    // True when the activity targets the building or currently works in it.
+    public boolean usesBuilding(BlockPos buildingPos) {
+        if (current == null) return false;
+        if (current.targetBuilding.worldPos.equals(buildingPos)) return true;
+        PlacedBuilding scanned = current.controller != null ? current.controller.getCurrentBuilding() : null;
+        return scanned != null && scanned.worldPos.equals(buildingPos);
+    }
 
     /** True once the NPC has arrived at its target and is in the performing phase. */
     public boolean isPerforming() { return current != null && performTicks > 0; }
@@ -261,9 +207,9 @@ public class SecondaryActivityController {
     /** Returns the active ActivityDef, or null if no activity is running. */
     public ActivityDef getActiveDef() { return current != null ? current.def : null; }
 
-    private void tickPerforming(Npc npc, ServerLevel level, @Nullable Player cachedLookPlayer) {
+    private void tickPerforming(Npc npc, ServerLevel level, boolean lookingAtPlayer) {
         npc.getNavigation().stop();
-        if (current.def.animationType() != AnimationType.SELL && cachedLookPlayer == null) {
+        if (current.def.animationType() != AnimationType.SELL && !lookingAtPlayer) {
             BlockPos lookPos = facingBlockPos != null ? facingBlockPos
                 : (current.controller != null ? current.controller.getTargetBlockPos() : null);
             if (lookPos != null) {
@@ -301,16 +247,15 @@ public class SecondaryActivityController {
      */
     @Nullable
     private static BlockPos getFacingFrontPos(ServerLevel level, BlockPos blockPos) {
-        net.minecraft.world.level.block.state.BlockState state = level.getBlockState(blockPos);
-        if (!state.hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING))
+        BlockState state = level.getBlockState(blockPos);
+        if (!state.hasProperty(BlockStateProperties.HORIZONTAL_FACING))
             return null;
-        net.minecraft.core.Direction facing = state.getValue(
-            net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING);
+        Direction facing = state.getValue(BlockStateProperties.HORIZONTAL_FACING);
         BlockPos front = blockPos.relative(facing);
-        net.minecraft.world.level.block.state.BlockState below = level.getBlockState(front.below());
-        net.minecraft.world.level.block.state.BlockState at    = level.getBlockState(front);
-        net.minecraft.world.level.block.state.BlockState above = level.getBlockState(front.above());
-        if (below.isFaceSturdy(level, front.below(), net.minecraft.core.Direction.UP)
+        BlockState below = level.getBlockState(front.below());
+        BlockState at    = level.getBlockState(front);
+        BlockState above = level.getBlockState(front.above());
+        if (below.isFaceSturdy(level, front.below(), Direction.UP)
                 && !at.isSolid()
                 && !above.isSolid()) {
             return front;
@@ -320,10 +265,9 @@ public class SecondaryActivityController {
 
     // Toggles the LIT property on furnace, smoker, and blast_furnace blocks.
     private static void setFurnaceLit(ServerLevel level, BlockPos pos, boolean lit) {
-        net.minecraft.world.level.block.state.BlockState state = level.getBlockState(pos);
-        if (state.hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT)) {
-            level.setBlock(pos, state.setValue(
-                net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT, lit), 3);
+        BlockState state = level.getBlockState(pos);
+        if (state.hasProperty(BlockStateProperties.LIT)) {
+            level.setBlock(pos, state.setValue(BlockStateProperties.LIT, lit), 3);
         }
     }
 }

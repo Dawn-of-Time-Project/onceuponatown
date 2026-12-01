@@ -15,6 +15,7 @@
 
   "required_residents": 10,
 
+  "auto_build_sequence": ["iron_mine"],
   "auto_upgrade_ids": ["settlement"],
 
   "next_orientation": "excavator"

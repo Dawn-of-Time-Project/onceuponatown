@@ -7,6 +7,7 @@ import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.trading.Merchant;
+import org.dawnoftime.onceuponatown.PlayerItems;
 
 // Extends MerchantMenu solely to override quickMoveStack.
 // Vanilla playTradeSound() hard-casts the Merchant to Entity, which crashes
@@ -34,6 +35,8 @@ public class TownMerchantMenu extends MerchantMenu {
         if (index == 2) {
             if (!this.moveItemStackTo(slotStack, 3, 39, true)) return ItemStack.EMPTY;
             slot.onQuickCraft(slotStack, copy);
+            // The result slot is refilled right after, so the part of the reward that did not fit is given now
+            PlayerItems.give(player, slotStack);
             this.playTradeSoundSafe(player);
         } else if (index == 0 || index == 1) {
             if (!this.moveItemStackTo(slotStack, 3, 39, false)) return ItemStack.EMPTY;

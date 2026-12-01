@@ -1,5 +1,7 @@
 package org.dawnoftime.onceuponatown.town;
 
+import org.dawnoftime.onceuponatown.datapack.FeatureGateDataHandler;
+import org.dawnoftime.onceuponatown.Ids;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -28,7 +30,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayDeque;
 import java.util.Optional;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -37,7 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.function.Predicate;
 
 public class Town {
 
@@ -55,8 +56,10 @@ public class Town {
     // Bounding boxes reserved for pieces that have no building def (starter, vanilla pieces).
     // Must be serialized - the mixin that populates these only fires during world gen, not on reload.
     private final List<BoundingBox> blockedZones = new ArrayList<>();
-    // World positions of buildings currently being upgraded by an NPC (runtime-only, not persisted).
-    private final Set<BlockPos> underUpgrade = new HashSet<>();
+    // Buildings being demolished: they no longer count, their place stays occupied until the end.
+    private final List<PlacedBuilding> demolitionSites = new ArrayList<>();
+    // Connectors taken by constructions in progress, keyed by the position of the construction.
+    private final Map<BlockPos, ConnectionPoint> takenConnections = new HashMap<>();
     private TownNpcState npcState = new TownNpcState();
     private TownQueueState queueState = new TownQueueState();
     private String name = "Unknown Town";
@@ -80,8 +83,14 @@ public class Town {
     private final Map<Item, Integer> contractStock = new HashMap<>();
 
     private boolean medalClaimed = false;
-    @Nullable private Set<String> depositedMedalIds = null;
+    // Medal the village was founded with, player controlled villages only.
+    @Nullable private MedalSnapshot foundingMedal = null;
+    // Medal given to the village through its stock, one per village.
+    @Nullable private MedalSnapshot receivedMedal = null;
+    // The weight of the received medal is added once, when it can be computed.
+    private boolean receivedWeightAdded = false;
 
+    // Content of a Recognition Medal. The three id sets never overlap.
     public record MedalSnapshot(
         String namespace,
         String mainOrientation,
@@ -89,9 +98,63 @@ public class Town {
         String currentOrientation,
         String currentOrientationLabel,
         String starterBuildingId,
-        Set<String> eraUnlockedIds,
-        Set<String> signatureIds
-    ) {}
+        Set<String> buildingIds,
+        Set<String> signatureIds,
+        Set<String> violetIds,
+        int weight,
+        int baseWeight
+    ) {
+        public Set<String> allIds() {
+            Set<String> ids = new HashSet<>(buildingIds);
+            ids.addAll(signatureIds);
+            ids.addAll(violetIds);
+            return ids;
+        }
+
+        public CompoundTag toNbt() {
+            CompoundTag tag = new CompoundTag();
+            tag.putString("CultureNamespace", namespace);
+            tag.putString("MainOrientation", mainOrientation);
+            tag.putString("MainOrientationLabel", mainOrientationLabel);
+            tag.putString("CurrentOrientation", currentOrientation);
+            tag.putString("CurrentOrientationLabel", currentOrientationLabel);
+            tag.putString("StarterBuildingId", starterBuildingId);
+            tag.put("BuildingIds", toStringList(buildingIds));
+            tag.put("SignatureIds", toStringList(signatureIds));
+            tag.put("VioletIds", toStringList(violetIds));
+            tag.putInt("Weight", weight);
+            tag.putInt("BaseWeight", baseWeight);
+            return tag;
+        }
+
+        public static MedalSnapshot fromNbt(CompoundTag tag) {
+            return new MedalSnapshot(
+                tag.getString("CultureNamespace"),
+                tag.getString("MainOrientation"),
+                tag.getString("MainOrientationLabel"),
+                tag.getString("CurrentOrientation"),
+                tag.getString("CurrentOrientationLabel"),
+                tag.getString("StarterBuildingId"),
+                toStringSet(tag, "BuildingIds"),
+                toStringSet(tag, "SignatureIds"),
+                toStringSet(tag, "VioletIds"),
+                tag.getInt("Weight"),
+                tag.getInt("BaseWeight")
+            );
+        }
+
+        private static ListTag toStringList(Set<String> ids) {
+            ListTag list = new ListTag();
+            for (String id : ids) list.add(StringTag.valueOf(id));
+            return list;
+        }
+
+        private static Set<String> toStringSet(CompoundTag tag, String key) {
+            Set<String> ids = new HashSet<>();
+            tag.getList(key, Tag.TAG_STRING).forEach(t -> ids.add(t.getAsString()));
+            return ids;
+        }
+    }
 
     public record SignatureBuildingProgress(
         String defId, String iconItem,
@@ -107,15 +170,16 @@ public class Town {
         PlacedBuilding placed = new PlacedBuilding(defId, worldPos, bb, rotation, obstaclePositions, entryPos);
         buildings.add(placed);
         occupiedBoxesDirty = true;
-        for (ConnectionPoint cp : connections) {
-            freeConnections.add(new ConnectionPoint(cp.pos(), cp.direction(), cp.targetName(), cpInsertionCounter++));
-        }
-        // Remove phantom CPs whose expansion block falls inside the new building's footprint.
-        // These are open connectors that point into already-occupied space and can never be used.
+        // The connector this building was attached to, taken when its construction was assigned.
+        ConnectionPoint taken = takenConnections.remove(worldPos);
+        if (taken != null) placed.closedConnections.add(taken);
+        for (ConnectionPoint cp : connections) addFreeConnection(cp, worldPos);
+        // Connectors pointing into the new footprint cannot be used while the building stands.
         if (bb != null) {
             freeConnections.removeIf(cp -> {
-                net.minecraft.core.BlockPos expansion = cp.pos().relative(cp.direction());
-                return bb.isInside(expansion);
+                if (!bb.isInside(cp.pos().relative(cp.direction()))) return false;
+                placed.closedConnections.add(cp);
+                return true;
             });
         }
         return placed;
@@ -159,14 +223,6 @@ public class Town {
         return Collections.unmodifiableList(underConstruction);
     }
 
-    public void addUnderUpgrade(BlockPos pos) {
-        underUpgrade.add(pos);
-    }
-
-    public void removeUnderUpgrade(BlockPos pos) {
-        underUpgrade.remove(pos);
-    }
-
     // Returns the world bounding boxes of all placed buildings plus blocked zones plus in-progress builds.
     // Buildings from saves predating BB tracking have null bb - they are skipped.
     public List<BoundingBox> getOccupiedBoxes() {
@@ -180,41 +236,46 @@ public class Town {
         return all;
     }
 
-    // Tracks whether the "village full" chat message has fired for the current empty state.
-    // Reset when a new CP is added so the message can fire again if the village hits zero a second time.
-    private boolean villageFullNotified = false;
+    // Transient meal delays: game time at which each NPC receives its "go eat" order. Not persisted.
+    private final Map<UUID, Long> mealOrderTimes = new java.util.HashMap<>();
 
-    // Transient meal state: set by FoodManager when the feeding schedule fires. Not persisted.
-    private static final int MEAL_DURATION_TICKS = 1200;
-    private boolean mealActive = false;
-    private long mealStartGameTime = 0L;
+    public Map<UUID, Long> getMealOrderTimes() { return mealOrderTimes; }
 
-    public void addFreeConnection(ConnectionPoint point) {
-        freeConnections.add(new ConnectionPoint(point.pos(), point.direction(), point.targetName(), cpInsertionCounter++));
-        villageFullNotified = false;
+    // Transient bed claims for the current night: NPC uuid -> bed head. Not persisted, rebuilt every night.
+    private final Map<UUID, BlockPos> bedClaims = new java.util.HashMap<>();
+
+    public Map<UUID, BlockPos> getBedClaims() { return bedClaims; }
+
+    // Transient: day time seen at the previous meal check, used to detect that a feeding time was crossed.
+    private long lastFoodClock = -1L;
+
+    public long getLastFoodClock() { return lastFoodClock; }
+    public void setLastFoodClock(long dayTime) { this.lastFoodClock = dayTime; }
+
+    public void addFreeConnection(ConnectionPoint point, BlockPos sourcePos) {
+        freeConnections.add(new ConnectionPoint(point.pos(), point.direction(), point.targetName(), cpInsertionCounter++, sourcePos));
     }
 
-    public void useConnection(ConnectionPoint point) {
+    // Takes a free connector for the construction starting at buildPos.
+    public void useConnection(ConnectionPoint point, BlockPos buildPos) {
         freeConnections.remove(point);
+        takenConnections.put(buildPos, point);
     }
 
-    // Returns true exactly once when freeConnections transitions from non-empty to empty.
-    public boolean checkVillageFullTransition() {
-        if (!villageFullNotified && freeConnections.isEmpty()) {
-            villageFullNotified = true;
-            return true;
-        }
-        return false;
+    // Records a connector closed by a building generated with the village.
+    public void closeConnection(PlacedBuilding building, ConnectionPoint point) {
+        building.closedConnections.add(new ConnectionPoint(point.pos(), point.direction(), point.targetName(),
+            cpInsertionCounter++, point.sourcePos()));
     }
 
     public List<ConnectionPoint> getAvailableConnectionPoints() {
         return Collections.unmodifiableList(freeConnections);
     }
 
-    // Returns building defs available to build: all buildings whose construction cost is met by the town inventory.
+    // Returns building defs available to build: the buildings of the town culture whose construction cost is met.
     public List<BuildingDef> getBuildableBuildings() {
         TownInventory inv = getTownInventory();
-        return BuildingDataHandler.getAll().stream()
+        return BuildingDataHandler.getAll(getCultureNamespace()).stream()
             .filter(def -> inv.hasStock(def.constructionCost))
             .toList();
     }
@@ -243,18 +304,109 @@ public class Town {
     public String getCurrentOrientation()                   { return eraState.getCurrentOrientation(); }
     public String getMainOrientation()                      { return eraState.getMainOrientation(); }
     public String getCultureNamespace()                     { return eraState.getCultureNamespace(); }
-    public Set<String> getUnlockedBuildingIds()             { return eraState.getUnlockedBuildingIds(); }
-    public void addUnlockedBuildingIds(Collection<String> ids) { eraState.addUnlockedBuildingIds(ids); }
+    // Buildings unlocked by the eras of the village and by its medals.
+    public Set<String> getUnlockedBuildingIds() {
+        Set<String> ids = new HashSet<>(eraState.getUnlockedBuildingIds());
+        if (foundingMedal != null) ids.addAll(foundingMedal.allIds());
+        if (receivedMedal != null) ids.addAll(receivedMedal.allIds());
+        return ids;
+    }
+
+    // Whether the catalog of the village lists this building. nextEraIds: the previews of the next era.
+    public boolean isInCatalog(BuildingDef def, Set<String> gatedIds, Set<String> unlockedIds, Set<String> nextEraIds) {
+        if (def.terrainMatching) return false;
+        if ("town_center".equals(def.category)) return buildings.stream().anyMatch(b -> b.defId.equals(def.id));
+        String culture = getCultureNamespace();
+        if (!culture.isEmpty() && !def.namespace.equals(culture)) return unlockedIds.contains(def.id);
+        return !gatedIds.contains(def.id) || unlockedIds.contains(def.id) || nextEraIds.contains(def.id);
+    }
+
+    public Set<String> getStandingBuildingIds() {
+        Set<String> ids = new HashSet<>();
+        for (PlacedBuilding b : buildings) ids.add(b.defId);
+        return ids;
+    }
+
+    // What a player discovers by opening the hub: the buildings offered now, next era previews aside,
+    // and the standing ones
+    public Set<String> getDiscoverableBuildingIds() {
+        Set<String> gatedIds = EraTransitionDataHandler.getAllGatedBuildingIds(getCultureNamespace());
+        Set<String> unlockedIds = getUnlockedBuildingIds();
+        Set<String> ids = getStandingBuildingIds();
+        for (BuildingDef def : BuildingDataHandler.getAll()) {
+            if (isInCatalog(def, gatedIds, unlockedIds, Set.of())) ids.add(def.id);
+        }
+        return ids;
+    }
+
+    // What a player masters by opening the hub: the buildings at max level of a player controlled village
+    public Set<String> getMasteredBuildingIds() {
+        Set<String> ids = new HashSet<>();
+        if (!isPlayerControlled()) return ids;
+        for (PlacedBuilding b : buildings) {
+            BuildingDef def = BuildingDataHandler.get(b.defId).orElse(null);
+            if (def != null && isAtMaxLevel(def, b.getUpgradeLevel())) ids.add(def.id);
+        }
+        return ids;
+    }
     public int getCurrentMaxWeight()                        { return eraState.getCurrentMaxWeight(); }
-    public int getCurrentMaxUpgradeLevel()                  { return eraState.getCurrentMaxUpgradeLevel(); }
+    // A player controlled village has no era limit on upgrades.
+    public int getCurrentMaxUpgradeLevel() {
+        return isPlayerControlled() ? Integer.MAX_VALUE : eraState.getCurrentMaxUpgradeLevel();
+    }
 
-    public boolean isMedalClaimed()               { return medalClaimed; }
-    public boolean isMedalReceived()              { return depositedMedalIds != null; }
-    public @Nullable Set<String> getDepositedMedalIds() { return depositedMedalIds; }
-    public void receiveMedal(Set<String> ids)     { this.depositedMedalIds = new HashSet<>(ids); }
+    public boolean isMedalClaimed()                   { return medalClaimed; }
+    public void markMedalClaimed()                    { medalClaimed = true; }
+    public boolean isMedalReceived()                  { return receivedMedal != null; }
+    public @Nullable MedalSnapshot getReceivedMedal() { return receivedMedal; }
+    // Medal of the Village Banner that founded the village, null for any other village
+    public @Nullable MedalSnapshot getFoundingMedal() { return foundingMedal; }
 
-    public MedalSnapshot claimMedal() {
-        medalClaimed = true;
+    // Turns a new town into a player controlled village: no eras, the medal gives its buildings and weight.
+    public void foundFromMedal(MedalSnapshot medal) {
+        setAutonomyEnabled(false);
+        foundingMedal = medal;
+        eraState.addMaxWeight(medal.weight());
+    }
+
+    public void receiveMedal(MedalSnapshot medal) {
+        receivedMedal = medal;
+        addReceivedWeight();
+    }
+
+    // The medal this village would give now: the buildings standing in it, plus every violet it was given.
+    public MedalSnapshot buildMedal() {
+        Set<String> violetIds = new HashSet<>();
+        if (foundingMedal != null) violetIds.addAll(foundingMedal.violetIds());
+        if (receivedMedal != null) violetIds.addAll(receivedMedal.violetIds());
+        Set<String> signatureIds = new HashSet<>();
+        Set<String> buildingIds = new HashSet<>();
+        for (PlacedBuilding b : buildings) {
+            BuildingDef def = BuildingDataHandler.get(b.defId).orElse(null);
+            // Town centers and roads never enter a medal.
+            if (def == null || !isDemolishable(def)) continue;
+            boolean maxed = isAtMaxLevel(def, b.getUpgradeLevel());
+            if (maxed && isPlayerControlled()) violetIds.add(def.id);
+            else if (!def.signature) buildingIds.add(def.id);
+            else if (maxed) signatureIds.add(def.id);
+        }
+        buildingIds.removeAll(violetIds);
+        signatureIds.removeAll(violetIds);
+        Set<String> allIds = new HashSet<>(buildingIds);
+        allIds.addAll(signatureIds);
+        allIds.addAll(violetIds);
+        int weight = weightOf(allIds);
+
+        // A player controlled village keeps the orientations of its founding medal.
+        if (foundingMedal != null) {
+            return new MedalSnapshot(
+                foundingMedal.namespace(),
+                foundingMedal.mainOrientation(), foundingMedal.mainOrientationLabel(),
+                foundingMedal.currentOrientation(), foundingMedal.currentOrientationLabel(),
+                foundingMedal.starterBuildingId(),
+                buildingIds, signatureIds, violetIds, weight, foundingMedal.baseWeight()
+            );
+        }
 
         String mainOri = eraState.getMainOrientation();
         EraDef rootDef = EraTransitionDataHandler.getEraDefByOrientation(mainOri);
@@ -266,6 +418,7 @@ public class Town {
         }
         String mainLabel = rootDef != null ? rootDef.orientationLabel : mainOri;
         String starterBuildingId = rootDef != null ? rootDef.starterBuildingId : "";
+        int baseWeight = rootDef != null ? rootDef.initialMaxWeight : 0;
 
         String currentOri = eraState.getCurrentOrientation();
         String currentLabel = mainOri.equals(currentOri)
@@ -275,38 +428,74 @@ public class Town {
                 .map(t -> t.orientationLabel)
                 .findFirst().orElse(currentOri);
 
-        Set<String> signatureIds = buildings.stream()
-            .filter(b -> {
-                Optional<BuildingDef> def = BuildingDataHandler.get(b.defId);
-                if (def.isEmpty() || !def.get().signature) return false;
-                int maxLevel = Math.max(def.get().upgrades.size(), def.get().nbtLevels.size());
-                return maxLevel == 0 || b.getUpgradeLevel() >= maxLevel;
-            })
-            .map(b -> b.defId)
-            .collect(Collectors.toSet());
-
-        Set<String> eraUnlockedIds = new HashSet<>(eraState.getUnlockedBuildingIds());
-
         return new MedalSnapshot(
             eraState.getCultureNamespace(),
             mainOri, mainLabel,
             currentOri, currentLabel,
             starterBuildingId,
-            eraUnlockedIds,
-            signatureIds
+            buildingIds, signatureIds, violetIds, weight, baseWeight
         );
+    }
+
+    private static boolean isAtMaxLevel(BuildingDef def, int level) {
+        return level >= Math.max(def.upgrades.size(), def.nbtLevels.size());
+    }
+
+    private static int weightOf(Set<String> ids) {
+        return ids.stream()
+            .mapToInt(id -> BuildingDataHandler.get(id).map(def -> def.weight).orElse(0))
+            .sum();
+    }
+
+    // Adds the weight of the received medal buildings the village would not get otherwise.
+    // An autonomous village waits until its branch is chosen.
+    private void addReceivedWeight() {
+        if (receivedMedal == null || receivedWeightAdded) return;
+        Set<String> ids = receivedMedal.allIds();
+        if (isPlayerControlled()) {
+            if (foundingMedal != null) ids.removeAll(foundingMedal.allIds());
+        } else {
+            if (isBranchPending(getCurrentEra())) return;
+            ids.retainAll(EraTransitionDataHandler.getAllGatedBuildingIds(getCultureNamespace()));
+            ids.removeAll(getBranchBuildingIds());
+        }
+        eraState.addMaxWeight(weightOf(ids));
+        receivedWeightAdded = true;
+    }
+
+    // True while a coming era transition can still change the orientation.
+    private boolean isBranchPending(int era) {
+        String orientation = getCurrentOrientation();
+        for (EraTransitionDef t : EraTransitionDataHandler.getAvailableTransitions(era, orientation, getCultureNamespace())) {
+            if (!t.nextOrientation.isEmpty() && !t.nextOrientation.equals(orientation)) return true;
+            if (isBranchPending(era + 1)) return true;
+        }
+        return false;
+    }
+
+    // Every building the village unlocked or will unlock through its own eras, once its branch is chosen.
+    private Set<String> getBranchBuildingIds() {
+        Set<String> ids = new HashSet<>(eraState.getUnlockedBuildingIds());
+        for (int era = getCurrentEra(); ; era++) {
+            List<EraTransitionDef> next = EraTransitionDataHandler.getAvailableTransitions(
+                era, getCurrentOrientation(), getCultureNamespace());
+            if (next.isEmpty()) return ids;
+            next.forEach(t -> ids.addAll(t.unlockedBuildingIds));
+        }
     }
 
     public List<SignatureBuildingProgress> getSignatureBuildingProgress() {
         String ns = eraState.getCultureNamespace();
         int currentEra = eraState.getCurrentEra();
-        Set<String> unlocked = eraState.getUnlockedBuildingIds();
+        Set<String> unlocked = getUnlockedBuildingIds();
 
         Set<String> reachableFuture = new HashSet<>();
-        for (EraTransitionDef t : EraTransitionDataHandler.getAll()) {
-            if (!t.namespace.equals(ns)) continue;
-            if (t.fromEra < currentEra) continue;
-            reachableFuture.addAll(t.unlockedBuildingIds);
+        if (!isPlayerControlled()) {
+            for (EraTransitionDef t : EraTransitionDataHandler.getAll()) {
+                if (!t.namespace.equals(ns)) continue;
+                if (t.fromEra < currentEra) continue;
+                reachableFuture.addAll(t.unlockedBuildingIds);
+            }
         }
 
         Set<String> visible = new HashSet<>(unlocked);
@@ -319,19 +508,35 @@ public class Town {
                 int current = buildings.stream()
                     .filter(b -> b.defId.equals(def.id))
                     .mapToInt(PlacedBuilding::getUpgradeLevel)
-                    .findFirst().orElse(-1);
+                    .max().orElse(-1);
                 boolean built = current >= 0;
                 boolean accessible = unlocked.contains(def.id) || built;
-                boolean maxed = built && (maxLevel == 0 || current >= maxLevel);
+                boolean maxed = built && isAtMaxLevel(def, current);
                 return new SignatureBuildingProgress(def.id, def.iconItem, accessible, built, current, maxLevel, maxed);
             })
             .toList();
     }
     public List<BoundingBox> getBlockedZones()              { return Collections.unmodifiableList(blockedZones); }
-    public boolean isUnderUpgrade(BlockPos pos)             { return underUpgrade.contains(pos); }
-    // Derives orientation from the placed starter building if not already set (world gen path),
-    // then seeds currentMaxWeight from the matched era 0 data file.
-    public void initFromEraDef() {
+    // A building is busy while a builder slot holds an upgrade or repair state for it. Derived from the
+    // persisted activeBuilds so it survives sleep, meals, restarts and builder replacement.
+    public boolean isUnderUpgrade(BlockPos pos) {
+        for (ActiveBuildState s : queueState.getActiveBuilds().values()) {
+            if (s.fromLevel() != -1 && s.fromLevel() != ActiveBuildState.DEMOLITION && s.placementPos().equals(pos)) return true;
+        }
+        return false;
+    }
+    // True when any builder slot already holds the given queue entry (new build, upgrade or repair).
+    public boolean isQueueEntryAssigned(long entryId) {
+        if (entryId < 0) return false;
+        for (ActiveBuildState s : queueState.getActiveBuilds().values()) {
+            if (s.queueEntryId() == entryId) return true;
+        }
+        return false;
+    }
+    // Sets the culture, derives the orientation from the placed starter building, seeds the limits from the
+    // matched era 0 data file and gives the town its first builder.
+    public void initFromEraDef(String culture) {
+        eraState.setCultureNamespace(culture);
         if (eraState.getCurrentOrientation().isEmpty()) {
             for (PlacedBuilding b : buildings) {
                 EraDef eraDef = EraTransitionDataHandler.getEraDefForStarter(b.defId);
@@ -342,19 +547,23 @@ public class Town {
             }
         }
         eraState.initFromEraDef();
+        npcState.incrementTargetNpcCount(getBuilderJobId());
     }
-    public List<EraTransitionDef> getAvailableTransitions() { return eraState.getAvailableTransitions(); }
+    // Job id of the builder of this culture.
+    public String getBuilderJobId() { return Ids.of(getCultureNamespace(), "builder"); }
+    // A player controlled village has no eras.
+    public List<EraTransitionDef> getAvailableTransitions() {
+        return isPlayerControlled() ? List.of() : eraState.getAvailableTransitions();
+    }
 
     // Returns true if all prereqs for the given era transition are satisfied.
     public boolean meetsEraTransitionPrereqs(EraTransitionDef t) {
         int w = getCurrentWeight();
         if (w > getCurrentMaxWeight()) return false;
         if (t.requiredResidents > 0 && eraState.getActiveResidents() < t.requiredResidents) return false;
-        if (!isPlayerControlled()) {
-            for (BuildingDef.BuildingRequirement req : t.requiredBuildings) {
-                long count = buildings.stream().filter(b -> b.defId.equals(req.defId())).count();
-                if (count < req.count()) return false;
-            }
+        for (BuildingDef.BuildingRequirement req : t.requiredBuildings) {
+            long count = buildings.stream().filter(b -> b.defId.equals(req.defId())).count();
+            if (count < req.count()) return false;
         }
         if (!getTownInventory().hasStock(t.resourceCost)) return false;
         return true;
@@ -383,6 +592,7 @@ public class Town {
                 }
             }
         }
+        addReceivedWeight();
         return true;
     }
 
@@ -458,6 +668,8 @@ public class Town {
     public List<QueueEntry> getConstructionQueue()              { return queueState.getConstructionQueue(); }
     public int findQueueIndex(long entryId)                     { return queueState.findQueueIndex(entryId); }
     public void consumeQueueEntry(QueueEntry entry)             { queueState.consumeQueueEntry(entry); }
+    public void markWorkChanged()                               { queueState.markWorkChanged(); }
+    public boolean consumeWorkChanged()                         { return queueState.consumeWorkChanged(); }
     public String getNextAutoBuildTarget(List<EraTransitionDef.AutoBuildEntry> seq) { return queueState.getNextAutoBuildTarget(seq, buildings); }
 
     // Returns false if the NewBuild entry cannot be added: queue full, weight cap exceeded,
@@ -479,11 +691,17 @@ public class Town {
         queueState.addEntry(new QueueEntry.NewBuild(queueState.nextEntryId(), def.id, locked, planned, residentTrack));
     }
 
+    // False for a building gated behind an era transition that the town has not unlocked yet.
+    public boolean isBuildingUnlocked(String defId) {
+        return !EraTransitionDataHandler.getAllGatedBuildingIds(getCultureNamespace()).contains(defId)
+            || getUnlockedBuildingIds().contains(defId);
+    }
+
     // Checks affordability (available stock minus already-reserved amounts), reserves resources,
-    // and appends a NewBuild entry to the queue. Returns false if unaffordable or queue is full.
+    // and appends a NewBuild entry to the queue. Returns false if locked, unaffordable or queue is full.
     public boolean tryAddToConstructionQueue(String defId) {
         BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
-        if (def == null || !canAddNewBuild(def, true, false, true)) return false;
+        if (def == null || !isBuildingUnlocked(defId) || !canAddNewBuild(def, true, false, true)) return false;
         enqueueNewBuild(def, false, false, false);
         return true;
     }
@@ -562,10 +780,11 @@ public class Town {
     public boolean tryAddLockedUpgradeEntry(BlockPos worldPos) {
         PlacedBuilding building = buildings.stream().filter(b -> b.worldPos.equals(worldPos)).findFirst().orElse(null);
         if (building == null) return false;
+        if (isDemolitionQueued(worldPos)) return false;
         BuildingDef def = BuildingDataHandler.get(building.defId).orElse(null);
         if (def == null || (def.upgrades.isEmpty() && def.nbtLevels.isEmpty())) return false;
         int effectiveLevel = building.getUpgradeLevel();
-        if (effectiveLevel >= eraState.getCurrentMaxUpgradeLevel()) return false;
+        if (effectiveLevel >= getCurrentMaxUpgradeLevel()) return false;
         int maxLevel = Math.max(def.upgrades.size(), def.nbtLevels.size());
         if (effectiveLevel >= maxLevel) return false;
         if (queueState.getConstructionQueue().size() >= TownQueueState.QUEUE_CAPACITY) return false;
@@ -574,7 +793,7 @@ public class Town {
         if (!inv.hasStock(cost)) return false;
         inv.removeStock(cost);
         queueState.reserveStock(cost);
-        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, true, false));
+        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, true, false, false));
         return true;
     }
 
@@ -582,14 +801,15 @@ public class Town {
     public boolean tryAddPlannedUpgradeEntry(BlockPos worldPos) {
         PlacedBuilding building = buildings.stream().filter(b -> b.worldPos.equals(worldPos)).findFirst().orElse(null);
         if (building == null) return false;
+        if (isDemolitionQueued(worldPos)) return false;
         BuildingDef def = BuildingDataHandler.get(building.defId).orElse(null);
         if (def == null || (def.upgrades.isEmpty() && def.nbtLevels.isEmpty())) return false;
         int effectiveLevel = building.getUpgradeLevel();
-        if (effectiveLevel >= eraState.getCurrentMaxUpgradeLevel()) return false;
+        if (effectiveLevel >= getCurrentMaxUpgradeLevel()) return false;
         int maxLevel = Math.max(def.upgrades.size(), def.nbtLevels.size());
         if (effectiveLevel >= maxLevel) return false;
         if (queueState.getConstructionQueue().size() >= TownQueueState.QUEUE_CAPACITY) return false;
-        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, true, true));
+        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, true, true, false));
         return true;
     }
 
@@ -611,8 +831,7 @@ public class Town {
 
     public QueueEntry.Upgrade getPlannedAutonomousUpgrade()   { return queueState.findPlannedAutonomousUpgrade(); }
     public boolean hasRealAutonomousUpgradeEntry()            { return queueState.hasRealAutonomousUpgradeEntry(); }
-    public int countRealAutonomousUpgradeEntries()            { return queueState.countRealAutonomousUpgradeEntries(); }
-    public int countPlannedAutonomousUpgradeEntries()         { return queueState.countPlannedAutonomousUpgradeEntries(); }
+    public int countLockedUpgradeBuildings()                  { return queueState.countLockedUpgradeBuildings(); }
 
     // Removes all locked NewBuild entries whose defId is absent from newSequence.
     // Called when the player switches the autonomy path so orphaned locks are cancelled.
@@ -624,8 +843,15 @@ public class Town {
     public boolean isAutonomyEnabled()                  { return eraState.isAutonomyEnabled(); }
     public void setAutonomyEnabled(boolean v)           { eraState.setAutonomyEnabled(v); }
     public boolean isPlayerControlled()                 { return !eraState.isAutonomyEnabled(); }
+    public FeatureGates getFeatureGates() { return FeatureGateDataHandler.get(getCultureNamespace()); }
+    public boolean isLocked(FeatureGates.Feature feature) {
+        return getFeatureGates().lock(feature, getCurrentEra(), isPlayerControlled()) != null;
+    }
+    public int getOpenTradeSlots() { return getFeatureGates().openTradeSlots(getCurrentEra(), isPlayerControlled()); }
     public boolean isAutoUpgradeEnabled()               { return eraState.isAutoUpgradeEnabled(); }
     public void setAutoUpgradeEnabled(boolean v)        { eraState.setAutoUpgradeEnabled(v); }
+    public int getBuildPriority()                       { return eraState.getBuildPriority(); }
+    public void setBuildPriority(int v)                 { eraState.setBuildPriority(v); markWorkChanged(); }
     public String getAutonomyChosenTransitionId()       { return eraState.getAutonomyChosenTransitionId(); }
     public void setAutonomyChosenTransitionId(String v) { eraState.setAutonomyChosenTransitionId(v); }
 
@@ -638,6 +864,7 @@ public class Town {
             if (b.worldPos.equals(worldPos)) { building = b; break; }
         }
         if (building == null) return false;
+        if (isDemolitionQueued(worldPos)) return false;
 
         BuildingDef def = BuildingDataHandler.get(building.defId).orElse(null);
         if (def == null || (def.upgrades.isEmpty() && def.nbtLevels.isEmpty())) return false;
@@ -650,7 +877,7 @@ public class Town {
         }
 
         int effectiveLevel = building.getUpgradeLevel();
-        if (effectiveLevel >= eraState.getCurrentMaxUpgradeLevel()) return false;
+        if (effectiveLevel >= getCurrentMaxUpgradeLevel()) return false;
         int maxLevel = Math.max(def.upgrades.size(), def.nbtLevels.size());
         if (effectiveLevel >= maxLevel) return false;
         if (queueState.getConstructionQueue().size() >= TownQueueState.QUEUE_CAPACITY) return false;
@@ -664,7 +891,7 @@ public class Town {
 
         inv.removeStock(cost);
         queueState.reserveStock(cost);
-        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, false, false));
+        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, false, false, false));
         return true;
     }
 
@@ -675,6 +902,7 @@ public class Town {
         PlacedBuilding building = buildings.stream()
             .filter(b -> b.worldPos.equals(worldPos)).findFirst().orElse(null);
         if (building == null) return false;
+        if (isDemolitionQueued(worldPos)) return false;
 
         BuildingDef def = BuildingDataHandler.get(building.defId).orElse(null);
         if (def == null) return false;
@@ -714,6 +942,7 @@ public class Town {
             if (b.worldPos.equals(worldPos)) { building = b; break; }
         }
         if (building == null) return false;
+        if (isDemolitionQueued(worldPos)) return false;
 
         BuildingDef def = BuildingDataHandler.get(building.defId).orElse(null);
         if (def == null || (def.upgrades.isEmpty() && def.nbtLevels.isEmpty())) return false;
@@ -729,16 +958,25 @@ public class Town {
         if (effectiveLevel >= maxLevel) return false;
         if (queueState.getConstructionQueue().size() >= TownQueueState.QUEUE_CAPACITY) return false;
 
-        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, true, false));
+        queueState.addEntry(new QueueEntry.Upgrade(queueState.nextEntryId(), building.defId, worldPos, effectiveLevel, true, false, true));
         return true;
     }
 
     // Removes entry at index, restoring its reserved resources to the floating reserve.
-    // Locked entries (autonomy-injected) cannot be removed by the player.
+    // Locked entries (autonomy-injected) and started demolitions cannot be removed by the player.
     public boolean removeFromConstructionQueue(int index) {
         if (index < 0 || index >= queueState.getConstructionQueue().size()) return false;
         QueueEntry entry = queueState.getConstructionQueue().get(index);
         if (entry.locked()) return false;
+        if (entry instanceof QueueEntry.Demolish demolish) {
+            if (demolish.started()) return false;
+            queueState.clearActiveBuildOf(demolish.entryId());
+        }
+        popAndRefund(index);
+        return true;
+    }
+
+    private void popAndRefund(int index) {
         List<ItemCost> refund = queueState.popEntry(index);
         for (ItemCost cost : refund) {
             int reserved = queueState.getQueueReservedStock().getOrDefault(cost.item(), 0);
@@ -748,8 +986,89 @@ public class Town {
                 reserveStock.merge(cost.item(), toRestore, Integer::sum);
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Demolition
+    // -------------------------------------------------------------------------
+
+    public static boolean isDemolishable(BuildingDef def) {
+        return !def.terrainMatching && !"town_center".equals(def.category);
+    }
+
+    public @Nullable PlacedBuilding findBuilding(BlockPos worldPos) {
+        return buildings.stream().filter(b -> b.worldPos.equals(worldPos)).findFirst().orElse(null);
+    }
+
+    public @Nullable PlacedBuilding findDemolitionSite(BlockPos worldPos) {
+        return demolitionSites.stream().filter(b -> b.worldPos.equals(worldPos)).findFirst().orElse(null);
+    }
+
+    public boolean isDemolitionQueued(BlockPos worldPos) {
+        return queueState.getConstructionQueue().stream()
+            .anyMatch(e -> e instanceof QueueEntry.Demolish d && d.buildingWorldPos().equals(worldPos));
+    }
+
+    // True while any builder slot works at this position: first construction, upgrade, repair or demolition.
+    public boolean hasActiveBuildAt(BlockPos worldPos) {
+        return queueState.getActiveBuilds().values().stream().anyMatch(s -> s.placementPos().equals(worldPos));
+    }
+
+    // Targets a placed building or a first construction. Waiting upgrades and repairs of the target leave the
+    // queue, the ones a builder works on are finished first.
+    public boolean tryQueueDemolition(BlockPos worldPos) {
+        PlacedBuilding building = findBuilding(worldPos);
+        String defId = building != null ? building.defId : underConstruction.stream()
+            .filter(e -> e.worldPos().equals(worldPos))
+            .map(UnderConstructionEntry::defId)
+            .findFirst().orElse(null);
+        if (defId == null) return false;
+        BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
+        if (def == null || !isDemolishable(def) || isDemolitionQueued(worldPos)) return false;
+        if (queueState.getConstructionQueue().size() >= TownQueueState.QUEUE_CAPACITY) return false;
+        for (int i = queueState.getConstructionQueue().size() - 1; i >= 0; i--) {
+            QueueEntry entry = queueState.getConstructionQueue().get(i);
+            boolean targetsIt = (entry instanceof QueueEntry.Upgrade u && u.buildingWorldPos().equals(worldPos))
+                || (entry instanceof QueueEntry.Repair r && r.buildingWorldPos().equals(worldPos));
+            if (targetsIt && !isQueueEntryAssigned(entry.entryId())) popAndRefund(i);
+        }
+        queueState.addEntry(new QueueEntry.Demolish(queueState.nextEntryId(), defId, worldPos, false));
         return true;
     }
+
+    // The builder reached the site: from now on the building counts for nothing. Its place stays occupied.
+    public void startDemolition(long entryId, PlacedBuilding building) {
+        BuildingDef def = BuildingDataHandler.get(building.defId).orElseThrow();
+        buildings.remove(building);
+        demolitionSites.add(building);
+        addUnderConstruction(building.defId, building.worldPos, building.bb, building.rotation);
+        building.takeStock().forEach((item, qty) -> reserveStock.merge(item, qty, Integer::sum));
+        getTownInventory().addStock(def.costOfLevel(building.getUpgradeLevel()));
+        setActiveResidents(Math.min(getActiveResidents(), getTotalResidents()));
+        queueState.markDemolitionStarted(entryId);
+    }
+
+    public void finishDemolition(PlacedBuilding site) {
+        demolitionSites.remove(site);
+        removeUnderConstruction(site.worldPos);
+        releaseConnections(site);
+    }
+
+    // The connectors of the demolished building disappear. The ones its arrival closed come back
+    // when the piece providing them still stands.
+    private void releaseConnections(PlacedBuilding gone) {
+        Predicate<ConnectionPoint> fromGone = c -> c.sourcePos().equals(gone.worldPos);
+        freeConnections.removeIf(fromGone);
+        takenConnections.values().removeIf(fromGone);
+        buildings.forEach(b -> b.closedConnections.removeIf(fromGone));
+        demolitionSites.forEach(b -> b.closedConnections.removeIf(fromGone));
+        for (ConnectionPoint closed : gone.closedConnections) {
+            if (findBuilding(closed.sourcePos()) == null) continue;
+            if (freeConnections.stream().noneMatch(c -> c.pos().equals(closed.pos()))) freeConnections.add(closed);
+        }
+    }
+
+    public void removeNpcSlot(String jobId, int slot) { npcState.removeNpc(jobId, slot); }
 
     // Sums resolved residents (including upgrade bonuses) for all placed buildings.
     public int getTotalResidents() {
@@ -770,11 +1089,11 @@ public class Town {
             if (def == null) continue;
             BuildingDef.ResolvedBuildingStats stats = def.resolveAtLevel(b.getUpgradeLevel());
             if (stats.resolvedResidents() > 0) {
-                total += stats.resolvedResidents() * FoodRegistry.getUnitsPerResident();
+                total += stats.resolvedResidents() * FoodRegistry.getUnitsPerResident(getCultureNamespace());
             }
             int effectiveAnimals = stats.resolvedMaxHerds() > 0 ? stats.resolvedMaxHerds() : stats.resolvedHerd();
             if (effectiveAnimals > 0) {
-                total += effectiveAnimals * FoodRegistry.getUnitsPerAnimal();
+                total += effectiveAnimals * FoodRegistry.getUnitsPerAnimal(getCultureNamespace());
             }
         }
         return total;
@@ -806,21 +1125,17 @@ public class Town {
     public int getActiveResidents()         { return eraState.getActiveResidents(); }
     public void setActiveResidents(int v)   { eraState.setActiveResidents(v); }
 
-    public void startMeal(long gameTime) {
-        mealActive = true;
-        mealStartGameTime = gameTime;
-    }
-
-    public boolean isMealTime(long gameTime) {
-        return mealActive && (gameTime - mealStartGameTime < MEAL_DURATION_TICKS);
-    }
-
-    // Per-NPC variant: the NPC enters eating only after startOffset ticks have elapsed,
-    // and exits eating endOffset ticks before the window closes.
-    public boolean isMealTimeFor(long gameTime, int startOffset, int endOffset) {
-        if (!mealActive) return false;
-        long elapsed = gameTime - mealStartGameTime;
-        return elapsed >= startOffset && elapsed < (MEAL_DURATION_TICKS - endOffset);
+    // Village wide production multiplier: 1 + the bonuses of the buildings whose resident requirement is met.
+    public double getProductionMultiplier() {
+        double bonus = 0.0;
+        for (PlacedBuilding b : buildings) {
+            BuildingDef def = BuildingDataHandler.get(b.defId).orElse(null);
+            if (def == null) continue;
+            if (def.requiredResidents <= 0 || getActiveResidents() >= def.requiredResidents) {
+                bonus += b.resolvedProductionBonus(def);
+            }
+        }
+        return 1.0 + bonus;
     }
 
     // Returns true if all prerequisites of the given def are currently satisfied.
@@ -945,8 +1260,18 @@ public class Town {
         buildings.forEach(b -> buildingsTag.add(b.toNbt()));
         tag.put("Buildings", buildingsTag);
         ListTag connTag = new ListTag();
-        freeConnections.forEach(c -> connTag.add(connectionToNbt(c)));
+        freeConnections.forEach(c -> connTag.add(c.toNbt()));
         tag.put("FreeConnections", connTag);
+        ListTag sitesTag = new ListTag();
+        demolitionSites.forEach(b -> sitesTag.add(b.toNbt()));
+        tag.put("DemolitionSites", sitesTag);
+        ListTag takenTag = new ListTag();
+        takenConnections.forEach((buildPos, c) -> {
+            CompoundTag taken = c.toNbt();
+            taken.put("BuildPos", NbtUtils.writeBlockPos(buildPos));
+            takenTag.add(taken);
+        });
+        tag.put("TakenConnections", takenTag);
         CompoundTag reserveTag = new CompoundTag();
         reserveStock.forEach((item, qty) ->
             reserveTag.putInt(BuiltInRegistries.ITEM.getKey(item).toString(), qty));
@@ -1002,11 +1327,9 @@ public class Town {
             tag.put("ContractStock", cStock);
         }
         if (medalClaimed) tag.putBoolean("MedalClaimed", true);
-        if (depositedMedalIds != null) {
-            ListTag medalList = new ListTag();
-            for (String id : depositedMedalIds) medalList.add(StringTag.valueOf(id));
-            tag.put("MedalReceivedIds", medalList);
-        }
+        if (foundingMedal != null) tag.put("FoundingMedal", foundingMedal.toNbt());
+        if (receivedMedal != null) tag.put("ReceivedMedal", receivedMedal.toNbt());
+        if (receivedWeightAdded) tag.putBoolean("ReceivedWeightAdded", true);
         return tag;
     }
 
@@ -1017,7 +1340,13 @@ public class Town {
         tag.getList("Buildings", Tag.TAG_COMPOUND)
             .forEach(t -> town.buildings.add(PlacedBuilding.fromNbt((CompoundTag) t)));
         tag.getList("FreeConnections", Tag.TAG_COMPOUND)
-            .forEach(t -> town.freeConnections.add(connectionFromNbt((CompoundTag) t)));
+            .forEach(t -> town.freeConnections.add(ConnectionPoint.fromNbt((CompoundTag) t)));
+        tag.getList("DemolitionSites", Tag.TAG_COMPOUND)
+            .forEach(t -> town.demolitionSites.add(PlacedBuilding.fromNbt((CompoundTag) t)));
+        tag.getList("TakenConnections", Tag.TAG_COMPOUND).forEach(t -> {
+            CompoundTag taken = (CompoundTag) t;
+            town.takenConnections.put(NbtUtils.readBlockPos(taken.getCompound("BuildPos")), ConnectionPoint.fromNbt(taken));
+        });
         town.cpInsertionCounter = tag.contains("CpInsertionCounter") ? tag.getLong("CpInsertionCounter") : (long) town.freeConnections.size();
         if (tag.contains("ReserveStock")) {
             CompoundTag reserveTag = tag.getCompound("ReserveStock");
@@ -1080,33 +1409,10 @@ public class Town {
                 if (item != null) town.contractStock.put(item, cStock.getInt(key));
             }
         }
-        if (tag.contains("MedalClaimed")) town.medalClaimed = tag.getBoolean("MedalClaimed");
-        if (tag.contains("MedalReceivedIds")) {
-            ListTag medalList = tag.getList("MedalReceivedIds", Tag.TAG_STRING);
-            Set<String> ids = new HashSet<>();
-            for (int i = 0; i < medalList.size(); i++) ids.add(medalList.getString(i));
-            town.depositedMedalIds = ids;
-        } else if (tag.getBoolean("MedalReceived")) {
-            // Backwards compat: old saves had boolean only, no IDs stored
-            town.depositedMedalIds = new HashSet<>();
-        }
+        town.medalClaimed = tag.getBoolean("MedalClaimed");
+        if (tag.contains("FoundingMedal")) town.foundingMedal = MedalSnapshot.fromNbt(tag.getCompound("FoundingMedal"));
+        if (tag.contains("ReceivedMedal")) town.receivedMedal = MedalSnapshot.fromNbt(tag.getCompound("ReceivedMedal"));
+        town.receivedWeightAdded = tag.getBoolean("ReceivedWeightAdded");
         return town;
-    }
-
-    private static CompoundTag connectionToNbt(ConnectionPoint c) {
-        CompoundTag tag = new CompoundTag();
-        tag.put("Pos", NbtUtils.writeBlockPos(c.pos()));
-        tag.putString("Dir", c.direction().getName());
-        tag.putString("Pool", c.targetName());
-        tag.putLong("Order", c.insertionOrder());
-        return tag;
-    }
-
-    private static ConnectionPoint connectionFromNbt(CompoundTag tag) {
-        BlockPos pos = NbtUtils.readBlockPos(tag.getCompound("Pos"));
-        net.minecraft.core.Direction dir = net.minecraft.core.Direction.byName(tag.getString("Dir"));
-        String pool = tag.getString("Pool");
-        long order = tag.getLong("Order");
-        return new ConnectionPoint(pos, dir != null ? dir : net.minecraft.core.Direction.NORTH, pool, order);
     }
 }

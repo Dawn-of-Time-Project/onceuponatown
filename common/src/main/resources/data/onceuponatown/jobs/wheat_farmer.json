@@ -1,6 +1,9 @@
 {
+  "type": "crop_farmer",
   "walk_speed": 0.6,
 
+  "crop_block": "minecraft:wheat",
+  "seed_item": "minecraft:wheat_seeds",
   "farm_buildings": ["wheat_farm", "wheat_field", "well"],
   "work_reach": 2.0,
   "harvest_speed": [0.3, 0.7],
@@ -17,7 +20,7 @@
       "requiredBuilding": "market",
       "heldItem": "minecraft:air",
       "animationType": "SELL",
-      "stand_type": "sell_farmer"
+      "stand_type": "sell"
     },
     {
       "requiredBuilding": "wheat_farm",

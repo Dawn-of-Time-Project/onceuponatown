@@ -1,5 +1,6 @@
 package org.dawnoftime.onceuponatown.datapack;
 
+import org.dawnoftime.onceuponatown.Ids;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
@@ -30,10 +31,14 @@ public class BuildingDataHandler {
     private static final Gson GSON = new GsonBuilder().create();
     private static final Logger LOGGER = LoggerFactory.getLogger(BuildingDataHandler.class);
     private static final Map<String, BuildingDef> REGISTRY = new HashMap<>();
+    private static final Map<ResourceLocation, BuildingDef> BY_NBT = new HashMap<>();
+    private static final Map<String, Map<ResourceLocation, BuildingDef>> BY_CULTURE_NBT = new HashMap<>();
 
     // Called from OuatFabric via ServerLifecycleEvents.SERVER_STARTING
     public static void reload(MinecraftServer server) {
         REGISTRY.clear();
+        BY_NBT.clear();
+        BY_CULTURE_NBT.clear();
         ResourceManager rm = server.getResourceManager();
         rm.listResources("buildings", path -> path.getPath().endsWith(".json"))
             .forEach((location, resource) -> {
@@ -41,6 +46,8 @@ public class BuildingDataHandler {
                     JsonObject json = GSON.fromJson(reader, JsonObject.class);
                     BuildingDef def = parseDef(json, location.getNamespace());
                     REGISTRY.put(def.id, def);
+                    BY_NBT.put(def.nbt, def);
+                    BY_CULTURE_NBT.computeIfAbsent(def.namespace, c -> new HashMap<>()).put(def.nbt, def);
                 } catch (Exception e) {
                     LOGGER.error("[OUAT] Failed to load building def {}: {}", location, e.getMessage());
                 }
@@ -48,7 +55,7 @@ public class BuildingDataHandler {
     }
 
     private static BuildingDef parseDef(JsonObject json, String namespace) {
-        String id = json.get("id").getAsString();
+        String id = Ids.own(namespace, json.get("id").getAsString());
         ResourceLocation nbt = new ResourceLocation(json.get("nbt").getAsString());
 
         List<ProductionEntry> production = new ArrayList<>();
@@ -80,7 +87,7 @@ public class BuildingDataHandler {
 
         String entryPool = json.has("entry_pool") ? json.get("entry_pool").getAsString() : "";
         boolean terrainMatching = json.has("terrain_matching") && json.get("terrain_matching").getAsBoolean();
-        String iconItem = json.has("icon_item") ? json.get("icon_item").getAsString() : "minecraft:dirt";
+        String iconItem = json.has("icon_item") ? JobConfigParser.parseResourceId(json, "icon_item") : "minecraft:dirt";
         String category = json.has("category") ? json.get("category").getAsString() : "";
 
         List<String> footprint = null;
@@ -104,10 +111,13 @@ public class BuildingDataHandler {
                 Item outputItem = BuiltInRegistries.ITEM.get(new ResourceLocation(t.get("output").getAsString()));
                 int unlockAtLevel = t.has("unlock_at_level") ? t.get("unlock_at_level").getAsInt() : -1;
                 int outputSlotSize = t.has("output_slot_size") ? t.get("output_slot_size").getAsInt() : 64;
+                // A recipe producing nothing can loop forever and freeze the server.
+                int outputAmount = t.get("output_amount").getAsInt();
+                if (outputAmount < 1) throw new IllegalArgumentException("output_amount must be at least 1");
                 transformations.add(new TransformationRecipe(
                     inputs,
                     outputItem,
-                    t.get("output_amount").getAsInt(),
+                    outputAmount,
                     t.get("output_slots").getAsInt(),
                     outputSlotSize,
                     unlockAtLevel
@@ -184,7 +194,7 @@ public class BuildingDataHandler {
         if (json.has("required_buildings")) {
             for (JsonElement el : json.getAsJsonArray("required_buildings")) {
                 JsonObject rb = el.getAsJsonObject();
-                String reqDefId = rb.get("defId").getAsString();
+                String reqDefId = Ids.of(namespace, rb.get("defId").getAsString());
                 int reqCount = rb.has("count") ? rb.get("count").getAsInt() : 1;
                 requiredBuildings.add(new BuildingDef.BuildingRequirement(reqDefId, reqCount));
             }
@@ -210,7 +220,7 @@ public class BuildingDataHandler {
             }
         }
 
-        String spawnsNpcJob = json.has("spawns_npc") ? json.get("spawns_npc").getAsString() : null;
+        String spawnsNpcJob = json.has("spawns_npc") ? Ids.of(namespace, json.get("spawns_npc").getAsString()) : null;
 
         List<ItemCost> playerCost = new ArrayList<>();
         if (json.has("player_cost")) {
@@ -232,19 +242,21 @@ public class BuildingDataHandler {
                 ResourceLocation blockRl = new ResourceLocation(s.get("associated_block").getAsString());
                 net.minecraft.world.level.block.Block block = BuiltInRegistries.BLOCK.get(blockRl);
                 int radius = s.has("radius") ? s.get("radius").getAsInt() : 4;
-                String toolItem = s.has("tool") ? s.get("tool").getAsString() : null;
+                String toolItem = s.has("tool") ? JobConfigParser.parseResourceId(s, "tool") : null;
                 stands.add(new BuildingDef.StandDef(standType, block, radius, toolItem));
             }
         }
+
+        boolean mealSpot = json.has("meal_spot") && json.get("meal_spot").getAsBoolean();
 
         return new BuildingDef(id, namespace, nbt, entryPool, production, costs, terrainMatching, iconItem, category, footprint,
             transformations, transformInputRatio, transformEveryTicks,
             productionBonus, stockBonus, residents, upgrades, nbtLevels,
             requiredResidents, requiredBuildings, initialStock,
-            herd, maxHerds, weight, obstacleBlocks, spawnsNpcJob, playerCost, signature, undergroundFoundation, stands);
+            herd, maxHerds, weight, obstacleBlocks, spawnsNpcJob, playerCost, signature, undergroundFoundation, stands, mealSpot);
     }
 
-    // Builds the NBT payload sent to the client on player join (upgrade info only).
+    // Builds the NBT payload sent to the client on player join (upgrade info and job clothes).
     public static CompoundTag buildDefsPacketData() {
         CompoundTag tag = new CompoundTag();
         ListTag defsTag = new ListTag();
@@ -290,11 +302,19 @@ public class BuildingDataHandler {
             defsTag.add(dt);
         }
         tag.put("Defs", defsTag);
+        tag.put("Clothes", JobClothesDataHandler.buildTag());
+        tag.put("ProgressionTree", ProgressionTree.toNbt());
         return tag;
     }
 
     public static Optional<BuildingDef> get(String id) { return Optional.ofNullable(REGISTRY.get(id)); }
     public static Collection<BuildingDef> getAll() { return REGISTRY.values(); }
+    // The building whose base template is exactly this NBT.
+    public static Optional<BuildingDef> getByNbt(ResourceLocation nbt) { return Optional.ofNullable(BY_NBT.get(nbt)); }
+    // Same lookup limited to the buildings of one culture.
+    public static Optional<BuildingDef> getByNbt(String culture, ResourceLocation nbt) {
+        return Optional.ofNullable(BY_CULTURE_NBT.getOrDefault(culture, Map.of()).get(nbt));
+    }
 
     // Returns all building defs belonging to the given datapack namespace.
     // Pass empty string to return all defs regardless of namespace.

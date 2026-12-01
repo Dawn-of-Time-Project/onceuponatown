@@ -1,9 +1,12 @@
 {
+  "type": "stand",
   "walk_speed": 0.6,
 
   "work_buildings": ["toolsmith"],
   "work_stand_type": "smithing",
-  "smithing_speed": [0.5, 1.5],
+  "work_speed": [0.5, 1.5],
+  "tool": "minecraft:stone_pickaxe",
+  "trade_while_working": true,
 
   "rest_buildings": ["toolsmith"],
   "bedtime": 13000,

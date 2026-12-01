@@ -31,7 +31,11 @@ class TownHubTypes {
                          boolean hasBuilt,
                          List<String> nbtLevels,
                          int builtCount,
-                         int weight) {}
+                         int weight,
+                         List<AddsCell> addsCells) {}
+
+    // kind: "job", "residents", "herd" or "bonus". id is the job id for kind "job". Values for bonus are percents.
+    record AddsCell(String kind, String id, int now, int max) {}
 
     record CostEntry(String itemId, int amount) {}
     record ReqBuildingEntry(String defId, int required, int have) {}
@@ -41,10 +45,10 @@ class TownHubTypes {
                                 String category, String iconItem) {}
 
     record ClientQueueEntry(String type, String defId, long buildingWorldPos,
-                            boolean locked, boolean residentTrack, long entryId) {
+                            boolean locked, boolean residentTrack, long entryId, boolean started) {
         boolean isUpgrade()       { return "upgrade".equals(type); }
         boolean isRepair()        { return "repair".equals(type); }
-        boolean isResidentTrack() { return residentTrack; }
+        boolean isDemolition()    { return "demolish".equals(type); }
     }
 
     // -------------------------------------------------------------------------
@@ -66,7 +70,8 @@ class TownHubTypes {
         List<BuildingEntry> buildingCatalog,
         int maxUpgradeLevel,
         java.util.Set<Long> activeEntryIds,
-        boolean autoUpgradeEnabled
+        boolean autoUpgradeEnabled,
+        int buildPriority
     ) {}
 
     static int categoryColor(String category) {

@@ -74,6 +74,8 @@ public class BuildingDef {
     public final boolean undergroundFoundation;
     // Physical market stand slots defined by this building. Empty for non-market buildings.
     public final List<StandDef> stands;
+    // When true, villagers can go eat there. They gather at the entry connector of the building.
+    public final boolean mealSpot;
 
     // One upgrade step: cost + what it changes. All additive except maxHerdsTarget (absolute target, 0 = no change).
     public record UpgradeLevel(float cadenceMultiplier, int slotsAdd, int amountAdd,
@@ -91,13 +93,26 @@ public class BuildingDef {
     public record BuildingRequirement(String defId, int count) {}
 
     // Effective stats for a building at a given upgrade level (cached by PlacedBuilding).
+    // The three trade values are the bonuses of this building alone, added to the base values of the culture.
     public record ResolvedBuildingStats(List<ProductionEntry> production, double totalCadenceMultiplier,
                                          int resolvedResidents,
                                          int resolvedHerd,
                                          int resolvedMaxHerds,
-                                         int resolvedTradeSlots,
-                                         float resolvedPriceDiscount,
-                                         float resolvedContractRatio) {}
+                                         int tradeSlotsAdd,
+                                         float priceDiscountAdd,
+                                         float contractRatioAdd) {
+        // Single source of truth for production speed: ticks needed for one production cycle once the cadence bonus is applied.
+        public double effectiveEveryTicks(ProductionEntry entry) {
+            return totalCadenceMultiplier > 0
+                ? Math.max(1.0, entry.everyTicks() / (1.0 + totalCadenceMultiplier))
+                : entry.everyTicks();
+        }
+
+        // Items one building produces over a duration, bonus multiplier included.
+        public double producedOver(ProductionEntry entry, int ticks, double multiplier) {
+            return entry.amount() * multiplier * ticks / effectiveEveryTicks(entry);
+        }
+    }
 
     public BuildingDef(String id, String namespace, ResourceLocation nbt, String entryPool,
                        List<ProductionEntry> production, List<ItemCost> constructionCost,
@@ -112,7 +127,8 @@ public class BuildingDef {
                        int herd, int maxHerds, int weight,
                        List<String> obstacleBlocks, String spawnsNpcJob,
                        List<ItemCost> playerCost, boolean signature, boolean undergroundFoundation,
-                       List<StandDef> stands) {
+                       List<StandDef> stands, boolean mealSpot) {
+        this.mealSpot = mealSpot;
         this.id = id;
         this.namespace = namespace;
         this.nbt = nbt;
@@ -152,7 +168,7 @@ public class BuildingDef {
             .filter(e -> e.unlockAtLevel() == -1 || e.unlockAtLevel() <= level)
             .toList();
         if (level <= 0 || upgrades.isEmpty()) {
-            return new ResolvedBuildingStats(activeProduction, 0.0, residents, herd, maxHerds, 3, 0f, 0.03f);
+            return new ResolvedBuildingStats(activeProduction, 0.0, residents, herd, maxHerds, 0, 0f, 0f);
         }
         int capped = Math.min(level, upgrades.size());
         double totalCadence = 0.0;
@@ -175,10 +191,8 @@ public class BuildingDef {
                 resolvedMaxHerds = upgrades.get(i).maxHerdsTarget();
         }
         int resolvedResidents   = residents + totalResidentsAdd;
-        int resolvedTradeSlots  = 3 + totalTradeSlotsAdd;
-        float resolvedContractRatio = 0.03f + totalContractRatioAdd;
         if (totalCapAdd == 0 && totalAmountAdd == 0) {
-            return new ResolvedBuildingStats(activeProduction, totalCadence, resolvedResidents, herd, resolvedMaxHerds, resolvedTradeSlots, totalPriceDiscount, resolvedContractRatio);
+            return new ResolvedBuildingStats(activeProduction, totalCadence, resolvedResidents, herd, resolvedMaxHerds, totalTradeSlotsAdd, totalPriceDiscount, totalContractRatioAdd);
         }
         int finalCapAdd    = totalCapAdd;
         int finalAmountAdd = totalAmountAdd;
@@ -191,8 +205,14 @@ public class BuildingDef {
                 e.slotSize(),
                 e.unlockAtLevel()))
             .toList();
-        return new ResolvedBuildingStats(adjusted, totalCadence, resolvedResidents, herd, resolvedMaxHerds, resolvedTradeSlots, totalPriceDiscount, resolvedContractRatio);
+        return new ResolvedBuildingStats(adjusted, totalCadence, resolvedResidents, herd, resolvedMaxHerds, totalTradeSlotsAdd, totalPriceDiscount, totalContractRatioAdd);
     }
 
     public boolean isTransformer() { return !transformations.isEmpty(); }
+
+    // Cost paid to reach the given level, without the levels before it.
+    public List<ItemCost> costOfLevel(int level) {
+        if (level <= 0) return constructionCost;
+        return level <= upgrades.size() ? upgrades.get(level - 1).upgradeCost() : List.of();
+    }
 }

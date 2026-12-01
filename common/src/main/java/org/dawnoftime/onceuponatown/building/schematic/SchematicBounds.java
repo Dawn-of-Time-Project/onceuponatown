@@ -136,7 +136,7 @@ public final class SchematicBounds {
             int scanStart = level.getHeight(Heightmap.Types.WORLD_SURFACE, wx, wz) - 1;
             for (int y = scanStart; y >= level.getMinBuildHeight(); y--) {
                 BlockState bs = level.getBlockState(new BlockPos(wx, y, wz));
-                if (bs.isAir() || SchematicConstants.SCAN_IGNORE_BLOCKS.contains(bs.getBlock())) continue;
+                if (bs.isAir() || bs.is(SchematicConstants.SCAN_IGNORE)) continue;
                 if (bs.is(Blocks.WATER)) return true;
                 if (level.getBlockState(new BlockPos(wx, y + 1, wz)).is(Blocks.WATER)) return true;
                 break;

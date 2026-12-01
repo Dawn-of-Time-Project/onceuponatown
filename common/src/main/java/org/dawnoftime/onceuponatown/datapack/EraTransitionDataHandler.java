@@ -1,5 +1,6 @@
 package org.dawnoftime.onceuponatown.datapack;
 
+import org.dawnoftime.onceuponatown.Ids;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
@@ -44,7 +45,7 @@ public class EraTransitionDataHandler {
                 try (InputStreamReader reader = new InputStreamReader(resource.open())) {
                     JsonObject json = GSON.fromJson(reader, JsonObject.class);
                     if (json.has("era")) {
-                        EraDef def = parseEraDef(json);
+                        EraDef def = parseEraDef(location.getNamespace(), json);
                         ERA_DEF_BY_STARTER.put(def.starterBuildingId, def);
                         ERA_DEF_BY_ORIENTATION.put(def.orientation, def);
                     } else {
@@ -57,17 +58,17 @@ public class EraTransitionDataHandler {
             });
     }
 
-    private static EraDef parseEraDef(JsonObject json) {
+    private static EraDef parseEraDef(String culture, JsonObject json) {
         int era = json.get("era").getAsInt();
-        String orientation = json.get("orientation").getAsString();
-        String orientationLabel = json.has("orientation_label") ? json.get("orientation_label").getAsString() : orientation;
+        String orientation = Ids.of(culture, json.get("orientation").getAsString());
+        String orientationLabel = json.has("orientation_label") ? json.get("orientation_label").getAsString() : Ids.name(orientation);
         String structureLabel = json.has("structure_label") ? json.get("structure_label").getAsString() : "";
-        String iconItem = json.has("icon_item") ? json.get("icon_item").getAsString() : "minecraft:dirt";
-        String starterBuildingId = json.get("starter_building_id").getAsString();
+        String iconItem = json.has("icon_item") ? JobConfigParser.parseResourceId(json, "icon_item") : "minecraft:dirt";
+        String starterBuildingId = Ids.of(culture, json.get("starter_building_id").getAsString());
         List<String> boostedBuildings = new ArrayList<>();
         if (json.has("boosted_buildings")) {
             for (JsonElement el : json.getAsJsonArray("boosted_buildings")) {
-                boostedBuildings.add(el.getAsString());
+                boostedBuildings.add(Ids.of(culture, el.getAsString()));
             }
         }
         int initialMaxWeight = json.has("initial_max_weight") ? json.get("initial_max_weight").getAsInt() : 20;
@@ -80,12 +81,13 @@ public class EraTransitionDataHandler {
     // Derives the transition id from the file path (e.g. "eras/2_rural.json" -> "2_rural").
     private static EraTransitionDef parseTransitionDef(ResourceLocation location, JsonObject json) {
         String path = location.getPath();
-        String id = path.substring(path.lastIndexOf('/') + 1, path.length() - 5);
+        String culture = location.getNamespace();
+        String id = Ids.own(culture, path.substring(path.lastIndexOf('/') + 1, path.length() - 5));
         int fromEra = json.get("from_era").getAsInt();
-        String fromOrientation = json.has("from_orientation") ? json.get("from_orientation").getAsString() : "";
-        String orientationLabel = json.has("orientation_label") ? json.get("orientation_label").getAsString() : id;
-        String iconItem = json.has("icon_item") ? json.get("icon_item").getAsString() : "minecraft:dirt";
-        String nextOrientation = json.has("next_orientation") ? json.get("next_orientation").getAsString() : "";
+        String fromOrientation = json.has("from_orientation") ? Ids.of(culture, json.get("from_orientation").getAsString()) : "";
+        String orientationLabel = json.has("orientation_label") ? json.get("orientation_label").getAsString() : Ids.name(id);
+        String iconItem = json.has("icon_item") ? JobConfigParser.parseResourceId(json, "icon_item") : "minecraft:dirt";
+        String nextOrientation = json.has("next_orientation") ? Ids.of(culture, json.get("next_orientation").getAsString()) : "";
         int weightCapIncrease = json.has("weight_cap_increase") ? json.get("weight_cap_increase").getAsInt() : 0;
 
         List<ItemCost> resourceCost = new ArrayList<>();
@@ -103,7 +105,7 @@ public class EraTransitionDataHandler {
         if (json.has("required_buildings")) {
             for (JsonElement el : json.getAsJsonArray("required_buildings")) {
                 JsonObject rb = el.getAsJsonObject();
-                String reqDefId = rb.get("defId").getAsString();
+                String reqDefId = Ids.of(culture, rb.get("defId").getAsString());
                 int reqCount = rb.has("count") ? rb.get("count").getAsInt() : 1;
                 requiredBuildings.add(new BuildingDef.BuildingRequirement(reqDefId, reqCount));
             }
@@ -112,14 +114,14 @@ public class EraTransitionDataHandler {
         List<String> unlockedBuildingIds = new ArrayList<>();
         if (json.has("unlocked_building_ids")) {
             for (JsonElement el : json.getAsJsonArray("unlocked_building_ids")) {
-                unlockedBuildingIds.add(el.getAsString());
+                unlockedBuildingIds.add(Ids.of(culture, el.getAsString()));
             }
         }
 
         List<String> autoUpgradeIds = new ArrayList<>();
         if (json.has("auto_upgrade_ids")) {
             for (JsonElement el : json.getAsJsonArray("auto_upgrade_ids")) {
-                autoUpgradeIds.add(el.getAsString());
+                autoUpgradeIds.add(Ids.of(culture, el.getAsString()));
             }
         }
 
@@ -128,11 +130,11 @@ public class EraTransitionDataHandler {
             for (JsonElement el : json.getAsJsonArray("auto_build_sequence")) {
                 if (el.isJsonObject()) {
                     JsonObject obj = el.getAsJsonObject();
-                    String defId = obj.get("defId").getAsString();
+                    String defId = Ids.of(culture, obj.get("defId").getAsString());
                     int count = obj.has("count") ? obj.get("count").getAsInt() : 1;
                     autoBuildSequence.add(new EraTransitionDef.AutoBuildEntry(defId, count));
                 } else {
-                    autoBuildSequence.add(new EraTransitionDef.AutoBuildEntry(el.getAsString(), 1));
+                    autoBuildSequence.add(new EraTransitionDef.AutoBuildEntry(Ids.of(culture, el.getAsString()), 1));
                 }
             }
         }
@@ -143,7 +145,7 @@ public class EraTransitionDataHandler {
         Map<String, Integer> unlockNpcCounts = new HashMap<>();
         if (json.has("unlock_npc_counts")) {
             for (Map.Entry<String, JsonElement> e : json.getAsJsonObject("unlock_npc_counts").entrySet()) {
-                unlockNpcCounts.put(e.getKey(), e.getValue().getAsInt());
+                unlockNpcCounts.put(Ids.of(culture, e.getKey()), e.getValue().getAsInt());
             }
         }
 
@@ -170,6 +172,7 @@ public class EraTransitionDataHandler {
 
     public static Optional<EraTransitionDef> get(String id) { return Optional.ofNullable(REGISTRY.get(id)); }
     public static Collection<EraTransitionDef> getAll() { return REGISTRY.values(); }
+    public static Collection<EraDef> getEraDefs() { return ERA_DEF_BY_ORIENTATION.values(); }
 
     public static EraDef getEraDefForStarter(String starterBuildingId) {
         return ERA_DEF_BY_STARTER.get(starterBuildingId);

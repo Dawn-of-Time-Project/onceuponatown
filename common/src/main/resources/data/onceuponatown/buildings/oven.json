@@ -4,6 +4,7 @@
   "entry_pool": "onceuponatown:jobs",
   "icon_item": "minecraft:furnace",
   "category": "jobs",
+  "meal_spot": true,
   "weight": 1,
 
   "required_buildings": [

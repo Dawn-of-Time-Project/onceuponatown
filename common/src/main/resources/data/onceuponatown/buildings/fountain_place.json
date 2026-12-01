@@ -4,6 +4,7 @@
   "entry_pool": "onceuponatown:gardens",
   "icon_item": "minecraft:bell",
   "category": "gardens",
+  "meal_spot": true,
   "weight": 4,
 
   "production_bonus": 0.05,

@@ -16,17 +16,14 @@ public class NpcTimingProfile {
     public final int sleepOffset;
     /** Ticks after the official wakeup time before this NPC gets up. */
     public final int wakeOffset;
-    /** Ticks into the meal window before this NPC starts eating. */
+    /** Delay between mealtime and the "go eat" order for this NPC. Read by the system, never by the NPC. */
     public final int eatStartOffset;
-    /** Ticks before the meal window closes when this NPC stops eating. */
-    public final int eatEndOffset;
 
     public NpcTimingProfile(UUID uuid) {
         long b = uuid.getLeastSignificantBits();
         sleepOffset    = derive(b, 0);
         wakeOffset     = derive(b, 1);
         eatStartOffset = derive(b, 2);
-        eatEndOffset   = derive(b, 3);
     }
 
     private static int derive(long bits, int seed) {

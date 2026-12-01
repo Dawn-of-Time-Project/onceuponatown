@@ -7,6 +7,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 import org.dawnoftime.onceuponatown.datapack.QuestDataHandler;
+import org.dawnoftime.onceuponatown.entity.Npc;
 
 import java.util.Collection;
 import java.util.Comparator;
@@ -14,6 +15,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 public class LevelTowns extends SavedData {
     private static final String DATA_NAME = "ouat_towns";
@@ -34,6 +36,18 @@ public class LevelTowns extends SavedData {
 
     public Optional<Town> getTownAt(BlockPos anchorPos) {
         return Optional.ofNullable(towns.get(anchorPos.asLong()));
+    }
+
+    // Deletes a village. Loaded villagers leave now, the others discard themselves when they load.
+    public void removeTown(ServerLevel level, BlockPos anchorPos) {
+        Town town = towns.remove(anchorPos.asLong());
+        if (town == null) return;
+        setDirty();
+        for (String jobId : town.getTargetNpcCounts().keySet()) {
+            for (UUID id : town.getNpcsByJob(jobId)) {
+                if (id != null && level.getEntity(id) instanceof Npc npc) npc.discard();
+            }
+        }
     }
 
     public Collection<Town> getAllTowns() { return towns.values(); }

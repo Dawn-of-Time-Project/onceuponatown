@@ -8,15 +8,18 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.BeehiveBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import org.dawnoftime.onceuponatown.datapack.BeekeeperConfigDataHandler;
 import org.dawnoftime.onceuponatown.entity.Npc;
 import org.dawnoftime.onceuponatown.entity.ai.AbstractNpcJob;
 import org.dawnoftime.onceuponatown.entity.ai.ActivityDef;
 import org.dawnoftime.onceuponatown.entity.ai.shared.BuildingBlockController;
-import org.dawnoftime.onceuponatown.tick.BeekeeperJobController;
-import org.dawnoftime.onceuponatown.town.PlacedBuilding;
+import org.dawnoftime.onceuponatown.entity.ai.shared.SleepConfig;
+import org.dawnoftime.onceuponatown.entity.ai.shared.TradeSettings;
+import org.dawnoftime.onceuponatown.entity.ai.work.WorkOrder;
 import org.dawnoftime.onceuponatown.town.Town;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class BeekeeperJob extends AbstractNpcJob {
 
@@ -25,55 +28,47 @@ public class BeekeeperJob extends AbstractNpcJob {
     private enum WorkState { HARVESTING }
 
     private WorkState workState = WorkState.HARVESTING;
-    private PlacedBuilding assignedBuilding = null;
     private int harvestTickCounter = 0;
     private int harvestTickTarget = 0;
+    private List<BlockPos> hives = new ArrayList<>();
 
     private final BuildingBlockController workController;
 
-    public BeekeeperJob(Npc npc) {
+    private final String jobId;
+
+    public BeekeeperJob(Npc npc, String jobId) {
         super(npc);
+        this.jobId = jobId;
         this.workController = new BuildingBlockController(npc);
     }
 
     @Override
-    public String getJobId() { return "beekeeper"; }
+    public String getJobId() { return jobId; }
 
     @Override
-    public java.util.List<String> getProductionBuildings() {
-        BeekeeperConfigDataHandler.Config cfg = BeekeeperConfigDataHandler.get();
-        return cfg == null ? java.util.List.of() : cfg.productionBuildings;
+    protected TradeSettings tradeSettings() {
+        BeekeeperConfigDataHandler.Config cfg = BeekeeperConfigDataHandler.get(jobId);
+        return cfg == null ? TradeSettings.NONE : cfg.trade;
     }
 
     @Override
-    protected void dispatchFromController(ServerLevel level, Town town) {
-        BeekeeperJobController.dispatchForNpc(this, town, level);
+    public List<ActivityDef> getSecondaryActivities() {
+        BeekeeperConfigDataHandler.Config cfg = BeekeeperConfigDataHandler.get(jobId);
+        return cfg == null ? List.of() : cfg.secondaryActivities;
     }
 
     @Override
-    public long getAssignedBuildingId() {
-        return assignedBuilding != null ? assignedBuilding.worldPos.asLong() : -1L;
-    }
-
-    @Override
-    protected void onControllerAssignSecondary(ActivityDef def, PlacedBuilding building, ServerLevel level, Town town) {
-        activityController.startWith(town, npc, def, building);
-    }
-
-    @Override
-    protected void onControllerAssignMain(PlacedBuilding building, ServerLevel level, Town town) {
-        assignedBuilding = building;
-        BlockPos firstHive = findFirstRipeHive(level, building);
-        if (firstHive == null) {
-            onMainWorkComplete(level, town);
-            return;
-        }
-        BeekeeperConfigDataHandler.Config cfg = BeekeeperConfigDataHandler.get();
+    protected void startOrder(WorkOrder order, ServerLevel level, Town town) {
+        hives = new ArrayList<>(((WorkOrder.Bee) order).hives());
+        BlockPos firstHive = hives.remove(0);
+        BeekeeperConfigDataHandler.Config cfg = BeekeeperConfigDataHandler.get(jobId);
         if (cfg != null) {
-            workController.startFor(building, level, cfg.walkSpeed, firstHive);
+            workController.startFor(order.building(), level, cfg.walkSpeed, firstHive);
         } else {
-            workController.startFor(building, firstHive);
+            workController.startFor(order.building(), firstHive);
         }
+        harvestTickCounter = 0;
+        harvestTickTarget = 0;
         workState = WorkState.HARVESTING;
     }
 
@@ -86,25 +81,11 @@ public class BeekeeperJob extends AbstractNpcJob {
     }
 
     @Override
-    public void tick() {
-        if (!(npc.level() instanceof ServerLevel level)) return;
-        BeekeeperConfigDataHandler.Config cfg = BeekeeperConfigDataHandler.get();
-        if (cfg == null) return;
-        Town town = findTown(level, npc);
-        if (town == null) return;
+    protected SleepConfig tickConfig() { return BeekeeperConfigDataHandler.get(jobId); }
 
-        tickSharedPreamble(level, town, cfg);
-
-        switch (baseState) {
-            case SLEEPING  -> tickSleepingBase(level, town, cfg);
-            case EATING    -> tickEatingBase(level, town);
-            case SECONDARY -> tickSecondaryBase(level, town, cfg);
-            case WANDER    -> maybeWander();
-            case MAIN      -> tickMain(level, town, cfg);
-        }
-    }
-
-    private void tickMain(ServerLevel level, Town town, BeekeeperConfigDataHandler.Config cfg) {
+    @Override
+    protected void tickMain(ServerLevel level, Town town, SleepConfig sleepCfg) {
+        BeekeeperConfigDataHandler.Config cfg = (BeekeeperConfigDataHandler.Config) sleepCfg;
         BuildingBlockController.Result result = workController.tick(level, town, cfg, (lvl, b) -> null);
         switch (result) {
             case SEARCHING  -> {}
@@ -130,7 +111,7 @@ public class BeekeeperJob extends AbstractNpcJob {
 
         if (hivePos != null) {
             BlockState state = level.getBlockState(hivePos);
-            if (state.getBlock() instanceof BeehiveBlock && state.getValue(BeehiveBlock.HONEY_LEVEL) >= MAX_HONEY_LEVEL) {
+            if (isRipeHive(state)) {
                 npc.swing(InteractionHand.MAIN_HAND);
                 npc.notifyBlockPlaced();
                 level.setBlock(hivePos, state.setValue(BeehiveBlock.HONEY_LEVEL, 0), Block.UPDATE_ALL);
@@ -139,7 +120,7 @@ public class BeekeeperJob extends AbstractNpcJob {
         npc.freeHands();
 
         workController.advanceCursor();
-        BlockPos next = findFirstRipeHive(level, assignedBuilding);
+        BlockPos next = nextRipeHive(level);
         if (next != null) {
             workController.startFor(assignedBuilding, next);
             harvestTickTarget = 0;
@@ -149,38 +130,24 @@ public class BeekeeperJob extends AbstractNpcJob {
     }
 
     private int computeHarvestTarget(BeekeeperConfigDataHandler.Config cfg) {
-        float speed = cfg.harvestSpeedMin + npc.getRandom().nextFloat() * (cfg.harvestSpeedMax - cfg.harvestSpeedMin);
-        return speedToTicks(speed);
+        return randomDelayTicks(cfg.harvestSpeedMin, cfg.harvestSpeedMax);
     }
 
-    private void onMainWorkComplete(ServerLevel level, Town town) {
-        assignedBuilding = null;
+    @Override
+    protected void clearMainWork() {
         harvestTickCounter = 0;
         workController.reset();
-        BeekeeperJobController.dispatchForNpc(this, town, level);
     }
 
-    public static boolean hasRipeHives(ServerLevel level, PlacedBuilding building) {
-        BoundingBox bb = building.bb;
-        if (bb == null) return false;
-        for (BlockPos pos : BlockPos.betweenClosed(bb.minX(), bb.minY(), bb.minZ(), bb.maxX(), bb.maxY(), bb.maxZ())) {
-            BlockState state = level.getBlockState(pos);
-            if (state.getBlock() instanceof BeehiveBlock && state.getValue(BeehiveBlock.HONEY_LEVEL) >= MAX_HONEY_LEVEL) {
-                return true;
-            }
-        }
-        return false;
+    public static boolean isRipeHive(BlockState state) {
+        return state.getBlock() instanceof BeehiveBlock && state.getValue(BeehiveBlock.HONEY_LEVEL) >= MAX_HONEY_LEVEL;
     }
 
-    private BlockPos findFirstRipeHive(ServerLevel level, PlacedBuilding building) {
-        if (building == null) return null;
-        BoundingBox bb = building.bb;
-        if (bb == null) return null;
-        for (BlockPos pos : BlockPos.betweenClosed(bb.minX(), bb.minY(), bb.minZ(), bb.maxX(), bb.maxY(), bb.maxZ())) {
-            BlockState state = level.getBlockState(pos);
-            if (state.getBlock() instanceof BeehiveBlock && state.getValue(BeehiveBlock.HONEY_LEVEL) >= MAX_HONEY_LEVEL) {
-                return pos.immutable();
-            }
+    // Next hive of the order that still holds max honey, hives that changed on the way are skipped.
+    private BlockPos nextRipeHive(ServerLevel level) {
+        while (!hives.isEmpty()) {
+            BlockPos pos = hives.remove(0);
+            if (isRipeHive(level.getBlockState(pos))) return pos;
         }
         return null;
     }

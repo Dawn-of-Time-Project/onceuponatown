@@ -1,14 +1,33 @@
 package org.dawnoftime.onceuponatown.client.gui.widgets;
 
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.resources.ResourceLocation;
+
+import java.util.List;
 
 public abstract class DraggableWidget implements Renderable, GuiEventListener {
 
     public static final int TITLE_BAR_H = 12;
+
+    /** Grey used for the secondary line of tooltips and labels (production rate, locked, level details). */
+    public static final int TOOLTIP_GRAY = 0xAAAAAA;
+
+    /** The only hover highlight of the interface: a subtle white veil drawn over the hovered element. */
+    public static final int HOVER_COLOR = 0x18FFFFFF;
+
+    // Space the widget needs on screen outside its bounds (left, bottom, and right by default)
+    private static final int MARGIN_LEFT = 5;
+    private static final int MARGIN_BOTTOM = 3;
+    private static final int MARGIN_RIGHT = 9;
     private static final int CLOSE_BTN_W = 10;
+
+    // Close button sprite in icons.png (128x128 atlas)
+    private static final ResourceLocation ICONS_TEXTURE =
+        new ResourceLocation("onceuponatown", "textures/gui/icons.png");
+    private static final int CLOSE_ICON_U = 3;
+    private static final int CLOSE_ICON_V = 83;
 
     protected int x, y, width, height;
 
@@ -36,28 +55,34 @@ public abstract class DraggableWidget implements Renderable, GuiEventListener {
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
+        renderBackground(g, x, y, width, height);
         renderTitleBar(g, mouseX, mouseY);
-        renderContent(g, x, y + TITLE_BAR_H, width, height - TITLE_BAR_H, mouseX, mouseY, delta);
+        renderContent(g, x, y, width, height, mouseX, mouseY, delta);
     }
 
     private void renderTitleBar(GuiGraphics g, int mouseX, int mouseY) {
-        g.fill(x, y, x + width, y + TITLE_BAR_H, getTitleBarColor());
-        g.drawString(Minecraft.getInstance().font, getTitle(), x + 3, y + 2, getTitleTextColor(), false);
         renderTitleBarExtras(g, mouseX, mouseY);
         if (showCloseButton) {
             int btnX = closeBtnX();
-            boolean hoverClose = mouseX >= btnX && mouseX < btnX + CLOSE_BTN_W
-                && mouseY >= y && mouseY < y + TITLE_BAR_H;
-            g.fill(btnX, y + 1, btnX + CLOSE_BTN_W, y + TITLE_BAR_H - 1,
-                hoverClose ? 0xFFCC3333 : 0xFF882222);
-            g.drawString(Minecraft.getInstance().font, "X", btnX + 2, y + 2, 0xFFFFFFFF, false);
+            int btnY = closeBtnY();
+            boolean hoverClose = isOverCloseButton(mouseX, mouseY);
+            g.blit(ICONS_TEXTURE, btnX, btnY, CLOSE_BTN_W, CLOSE_BTN_W,
+                CLOSE_ICON_U, CLOSE_ICON_V, CLOSE_BTN_W, CLOSE_BTN_W, 128, 128);
+            if (hoverClose) {
+                g.fill(btnX, btnY, btnX + CLOSE_BTN_W, btnY + CLOSE_BTN_W, HOVER_COLOR);
+            }
         }
     }
 
-    protected void renderTitleBarExtras(GuiGraphics g, int mouseX, int mouseY) {}
+    // Each widget draws its own fixed-size texture
+    protected abstract void renderBackground(GuiGraphics g, int bx, int by, int bw, int bh);
 
-    protected int getTitleBarColor()  { return 0xF5333333; }
-    protected int getTitleTextColor() { return 0xFFFFFFFF; }
+    // Space needed on the right of the widget for decorations sticking out (keeps them on screen)
+    protected int rightMargin() { return MARGIN_RIGHT; }
+    // Top of the 12px band holding the close button, the tabs and the drag zone
+    protected int barTop() { return y; }
+
+    protected void renderTitleBarExtras(GuiGraphics g, int mouseX, int mouseY) {}
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
@@ -68,7 +93,7 @@ public abstract class DraggableWidget implements Renderable, GuiEventListener {
         if (button == 0 && onTitleBarClick(mouseX, mouseY)) {
             return true;
         }
-        if (button == 0 && isOverTitleBar(mouseX, mouseY)) {
+        if (button == 0 && isOverDragZone(mouseX, mouseY)) {
             dragging = true;
             dragStartMouseX = (int) mouseX;
             dragStartMouseY = (int) mouseY;
@@ -111,7 +136,8 @@ public abstract class DraggableWidget implements Renderable, GuiEventListener {
     public boolean isDragging() { return dragging; }
     public int getX() { return x; }
     public int getY() { return y; }
-    protected void setHeight(int h) { this.height = h; }
+    // Exact size of the widget texture
+    protected void setFixedSize(int w, int h) { this.width = w; this.height = h; }
 
     @Override
     public boolean isFocused() { return focused; }
@@ -121,29 +147,52 @@ public abstract class DraggableWidget implements Renderable, GuiEventListener {
 
     @Override
     public boolean isMouseOver(double mouseX, double mouseY) {
-        return mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height;
+        return mouseX >= x && mouseX < x + width && mouseY >= topEdge() && mouseY < y + height;
     }
 
-    private boolean isOverTitleBar(double mouseX, double mouseY) {
-        return mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + TITLE_BAR_H;
+    // Highest point of the widget, including the band and the close button when they stick out above the texture
+    private int topEdge() {
+        int top = Math.min(y, barTop());
+        return showCloseButton ? Math.min(top, closeBtnY()) : top;
+    }
+
+    // True when the mouse is inside one of the zones the player can grab to move the widget
+    private boolean isOverDragZone(double mouseX, double mouseY) {
+        for (int[] z : dragZones()) {
+            if (mouseX >= z[0] && mouseX < z[0] + z[2] && mouseY >= z[1] && mouseY < z[1] + z[3]) return true;
+        }
+        return false;
+    }
+
+    // Zones that start a drag, as {x, y, width, height} in screen coordinates. By default the title band;
+    // widgets with a fixed texture override this with their own areas (rings, rolled edges...).
+    protected List<int[]> dragZones() {
+        return List.of(new int[]{ x, barTop(), width, TITLE_BAR_H });
     }
 
     private boolean isOverCloseButton(double mouseX, double mouseY) {
         int btnX = closeBtnX();
-        return mouseX >= btnX && mouseX < btnX + CLOSE_BTN_W
-            && mouseY >= y && mouseY < y + TITLE_BAR_H;
+        int btnY = closeBtnY();
+        return mouseX >= btnX && mouseX < btnX + CLOSE_BTN_W && mouseY >= btnY && mouseY < btnY + CLOSE_BTN_W;
     }
 
     protected int closeBtnX() { return x + width - CLOSE_BTN_W - 1; }
+    protected int closeBtnY() { return barTop() + 1; }
 
     protected boolean onTitleBarClick(double mouseX, double mouseY) { return false; }
 
-    private int clampX(int nx) { return clampPosition ? Math.max(0, Math.min(freeZoneMaxX - width, nx)) : nx; }
-    private int clampY(int ny) { return clampPosition ? Math.max(0, Math.min(screenHeight - height, ny)) : ny; }
+    // Keeps the skin decorations (sticking out of the widget) inside the free zone
+    private int clampX(int nx) {
+        return clampPosition
+            ? Math.max(MARGIN_LEFT, Math.min(freeZoneMaxX - width - rightMargin(), nx))
+            : nx;
+    }
+    private int clampY(int ny) {
+        return clampPosition ? Math.max(Math.max(0, y - topEdge()), Math.min(screenHeight - height - MARGIN_BOTTOM, ny)) : ny;
+    }
 
     protected abstract void renderContent(GuiGraphics g, int cx, int cy, int cw, int ch,
                                            int mouseX, int mouseY, float delta);
-    protected abstract String getTitle();
 
     protected boolean contentMouseClicked(double mouseX, double mouseY, int button) { return false; }
     protected boolean contentMouseDragged(double mX, double mY, int button, double dX, double dY) { return false; }

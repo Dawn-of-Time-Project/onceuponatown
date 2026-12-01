@@ -17,6 +17,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.BlockHitResult;
 import org.dawnoftime.onceuponatown.blockentity.TownAnchorBlockEntity;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
+import org.dawnoftime.onceuponatown.progress.PlayerProgress;
 import org.dawnoftime.onceuponatown.registry.BlockEntityRegistry;
 import org.dawnoftime.onceuponatown.town.LevelTowns;
 import org.dawnoftime.onceuponatown.town.Town;
@@ -53,6 +54,7 @@ public class TownAnchorBlock extends BaseEntityBlock {
                 if (town == null) return InteractionResult.FAIL;
                 net.minecraft.nbt.CompoundTag hubData = town.getHubData(pos, (ServerLevel) level);
                 hubData.putBoolean("ChatSubscribed", town.isChatSubscriber(player.getUUID()));
+                PlayerProgress.recordVisit((ServerPlayer) player, town, hubData);
                 NetworkHelper.sendTownHubPacket.accept((ServerPlayer) player, hubData);
                 player.openMenu(be);
             }
@@ -65,6 +67,15 @@ public class TownAnchorBlock extends BaseEntityBlock {
     public void playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
         if (!player.isCreative()) return;
         super.playerWillDestroy(level, pos, state, player);
+    }
+
+    // Destroying the anchor deletes the village. Its constructions stay in the world.
+    @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
+        if (level instanceof ServerLevel serverLevel && !state.is(newState.getBlock())) {
+            LevelTowns.get(serverLevel).removeTown(serverLevel, pos);
+        }
+        super.onRemove(state, level, pos, newState, movedByPiston);
     }
 
     // Register a client-side ticker so particles/sounds run every tick like vanilla CampfireBlockEntity

@@ -226,7 +226,7 @@ public class NbtPreviewWidget {
             if (b.pos().getZ() > maxZ) maxZ = b.pos().getZ();
         }
 
-        g.enableScissor(x - 1, y + 9, x + width - 6, y + height - 2);
+        g.enableScissor(x - 1, y + 9, x + width - 7, y + height - 2);
         // Depth test is disabled: painter sort owns between-block ordering.
         // scale(-Y) makes view-space Z unreliable for depth comparisons anyway.
         // Backface culling handles within-block face visibility.
@@ -286,7 +286,7 @@ public class NbtPreviewWidget {
         g.disableScissor();
 
         if (locked) {
-            // Center within the scissor-clipped visible zone (matches g.enableScissor offsets above)
+            // Same center as the 3D model
             int vx = x - 1;
             int vy = y + 9;
             int vw = width - 5;

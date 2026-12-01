@@ -12,14 +12,9 @@ import java.util.UUID;
 
 public class TownNpcState {
 
-    // LinkedHashMap preserves insertion order; "builder" is always first.
+    // LinkedHashMap preserves insertion order; the builder is added when the town is founded, so it comes first.
     private final Map<String, List<UUID>> npcsByJob = new LinkedHashMap<>();
     private final Map<String, Integer> targetNpcCounts = new LinkedHashMap<>();
-
-    public TownNpcState() {
-        npcsByJob.put("builder", new ArrayList<>());
-        targetNpcCounts.put("builder", 1);
-    }
 
     public List<UUID> getNpcsByJob(String jobId) {
         return npcsByJob.getOrDefault(jobId, List.of());
@@ -39,6 +34,13 @@ public class TownNpcState {
 
     public void addTargetNpcCount(String jobId, int count) {
         targetNpcCounts.merge(jobId, count, Integer::sum);
+    }
+
+    // Removes one villager of the job: its target count drops and its slot disappears.
+    public void removeNpc(String jobId, int slot) {
+        targetNpcCounts.merge(jobId, -1, Integer::sum);
+        List<UUID> ids = npcsByJob.get(jobId);
+        if (ids != null && slot < ids.size()) ids.remove(slot);
     }
 
     // Slot index within each list matches the slot used in activeBuilds.
@@ -98,9 +100,6 @@ public class TownNpcState {
                 state.targetNpcCounts.put(jobId, cTag.getInt(jobId));
             }
         }
-        // Ensure "builder" always exists even on a fresh state.
-        state.npcsByJob.computeIfAbsent("builder", k -> new ArrayList<>());
-        state.targetNpcCounts.computeIfAbsent("builder", k -> 1);
         return state;
     }
 }

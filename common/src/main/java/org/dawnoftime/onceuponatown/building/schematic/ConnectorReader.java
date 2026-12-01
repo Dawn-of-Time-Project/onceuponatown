@@ -2,7 +2,6 @@ package org.dawnoftime.onceuponatown.building.schematic;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Vec3i;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Blocks;
@@ -19,11 +18,9 @@ import org.dawnoftime.onceuponatown.town.ConnectionPoint;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 public final class ConnectorReader {
 
@@ -56,80 +53,24 @@ public final class ConnectorReader {
         return result;
     }
 
-    // Returns positions of ALL jigsaw blocks in a vanilla-placed template, including terminators.
-    // Used in ChunkGeneratorMixin to detect which connections were consumed during vanilla generation.
-    // Terminators (pool = empty) mark dead-end connections; their positions must still be tracked
-    // so the free-connection filter knows those slots are already occupied.
-    public static Set<BlockPos> readAllJigsawPositions(ServerLevel level, BlockPos bbMinPos,
-                                                        String defId, Rotation pieceRotation) {
-        BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
-        if (def == null) return Set.of();
-        Optional<StructureTemplate> tpl = level.getStructureManager().get(def.nbt);
-        if (tpl.isEmpty()) return Set.of();
-        BlockPos origin = originFromBbMin(bbMinPos, tpl.get().getSize(), pieceRotation);
-        Set<BlockPos> positions = new HashSet<>();
-        for (StructureTemplate.StructureBlockInfo info :
-                tpl.get().filterBlocks(BlockPos.ZERO, new StructurePlaceSettings(), Blocks.JIGSAW)) {
-            BlockPos rotatedRel = StructureTemplate.transform(info.pos(), Mirror.NONE, pieceRotation, BlockPos.ZERO);
-            positions.add(origin.offset(rotatedRel));
-        }
-        return positions;
-    }
-
-    // Converts the bounding-box minimum of a vanilla jigsaw piece to the template placement origin.
-    // The origin is where local [0,0,0] of the NBT maps to in world space. For NONE rotation the
-    // two are identical; for other rotations the origin is at a different corner of the bounding box.
-    public static BlockPos computeOriginFromBbMin(ServerLevel level, BlockPos bbMin,
-                                                   ResourceLocation nbt, Rotation rotation) {
-        Optional<StructureTemplate> tpl = level.getStructureManager().get(nbt);
-        if (tpl.isEmpty()) return bbMin;
-        return originFromBbMin(bbMin, tpl.get().getSize(), rotation);
-    }
-
-    private static BlockPos originFromBbMin(BlockPos bbMin, Vec3i size, Rotation rotation) {
-        return switch (rotation) {
-            case CLOCKWISE_90        -> new BlockPos(bbMin.getX() + size.getZ() - 1, bbMin.getY(), bbMin.getZ());
-            case CLOCKWISE_180       -> new BlockPos(bbMin.getX() + size.getX() - 1, bbMin.getY(), bbMin.getZ() + size.getZ() - 1);
-            case COUNTERCLOCKWISE_90 -> new BlockPos(bbMin.getX(), bbMin.getY(), bbMin.getZ() + size.getX() - 1);
-            default                  -> bbMin;
-        };
-    }
-
-    // Overload for ChunkGeneratorMixin: the piece was placed by vanilla with a known rotation,
-    // bbMinPos is the bounding box minimum. Back-computes the true placement origin.
-    // not currently called
-    public static List<ConnectionPoint> readJigsawPoints(ServerLevel level, BlockPos bbMinPos,
-                                                          String defId, Rotation pieceRotation) {
-        BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
-        if (def == null) return List.of();
-        Optional<StructureTemplate> tpl = level.getStructureManager().get(def.nbt);
-        if (tpl.isEmpty()) return List.of();
-        BlockPos origin = originFromBbMin(bbMinPos, tpl.get().getSize(), pieceRotation);
-        return readJigsawPoints(level, origin, defId, pieceRotation, BlockPos.ZERO.below(9999), false);
-    }
-
-    // Variant for initial village scan: includes terminator connectors (pool = empty).
-    // The mixin uses Pass-2 adjacency filtering as the real free/consumed test.
-    // Including terminators here allows the scan to recover free entry connectors on pieces
-    // that vanilla placed backwards (exit consumed instead of entry).
-    public static List<ConnectionPoint> readJigsawPointsAll(ServerLevel level, BlockPos bbMinPos,
-                                                             String defId, Rotation pieceRotation) {
-        BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
-        if (def == null) return List.of();
-        Optional<StructureTemplate> tpl = level.getStructureManager().get(def.nbt);
-        if (tpl.isEmpty()) return List.of();
-        BlockPos origin = originFromBbMin(bbMinPos, tpl.get().getSize(), pieceRotation);
+    // Returns every jigsaw of a template placed by world generation or the Village Banner, terminators included:
+    // the town factory decides which ones are free by looking at their neighbors. This also recovers free
+    // entry connectors on pieces that vanilla placed backwards (exit consumed instead of entry).
+    public static List<ConnectionPoint> readJigsawPointsAll(ServerLevel level, BlockPos originPos,
+                                                             ResourceLocation nbtLocation, Rotation rotation) {
+        Optional<StructureTemplate> template = level.getStructureManager().get(nbtLocation);
+        if (template.isEmpty()) return List.of();
 
         List<ConnectionPoint> points = new ArrayList<>();
         for (StructureTemplate.StructureBlockInfo info :
-                tpl.get().filterBlocks(BlockPos.ZERO, new StructurePlaceSettings(), Blocks.JIGSAW)) {
+                template.get().filterBlocks(BlockPos.ZERO, new StructurePlaceSettings(), Blocks.JIGSAW)) {
             if (info.nbt() == null) continue;
-            BlockPos rotatedRel = StructureTemplate.transform(info.pos(), Mirror.NONE, pieceRotation, BlockPos.ZERO);
-            BlockPos worldPos = origin.offset(rotatedRel);
+            BlockPos rotatedRel = StructureTemplate.transform(info.pos(), Mirror.NONE, rotation, BlockPos.ZERO);
+            BlockPos worldPos = originPos.offset(rotatedRel);
             Direction rawDir = info.state().getValue(JigsawBlock.ORIENTATION).front();
-            Direction rotatedDir = pieceRotation.rotate(rawDir);
+            Direction rotatedDir = rotation.rotate(rawDir);
             String target = info.nbt().getString("target");
-            points.add(new ConnectionPoint(worldPos, rotatedDir, target, 0L));
+            points.add(new ConnectionPoint(worldPos, rotatedDir, target, 0L, originPos));
         }
         return points;
     }
@@ -172,7 +113,7 @@ public final class ConnectorReader {
                 int scanStart = level.getHeight(Heightmap.Types.WORLD_SURFACE, wx, wz) - 1;
                 for (int y = scanStart; y >= level.getMinBuildHeight(); y--) {
                     BlockState bs = level.getBlockState(new BlockPos(wx, y, wz));
-                    if (!bs.isAir() && !SchematicConstants.SCAN_IGNORE_BLOCKS.contains(bs.getBlock())) {
+                    if (!bs.isAir() && !bs.is(SchematicConstants.SCAN_IGNORE)) {
                         worldPos = new BlockPos(wx, y, wz);
                         break;
                     }
@@ -182,7 +123,7 @@ public final class ConnectorReader {
             Direction rawDir = info.state().getValue(JigsawBlock.ORIENTATION).front();
             Direction rotatedDir = rotation.rotate(rawDir);
             String target = info.nbt().getString("target");
-            points.add(new ConnectionPoint(worldPos, rotatedDir, target, 0L));
+            points.add(new ConnectionPoint(worldPos, rotatedDir, target, 0L, originPos));
         }
         return points;
     }
@@ -206,7 +147,7 @@ public final class ConnectorReader {
             Direction rawDir = info.state().getValue(JigsawBlock.ORIENTATION).front();
             Direction rotatedDir = rotation.rotate(rawDir);
             String target = info.nbt().getString("target");
-            points.add(new ConnectionPoint(worldPos, rotatedDir, target, 0L));
+            points.add(new ConnectionPoint(worldPos, rotatedDir, target, 0L, originPos));
         }
         return points;
     }

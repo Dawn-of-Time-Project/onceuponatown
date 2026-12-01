@@ -1,6 +1,7 @@
 package org.dawnoftime.onceuponatown.network;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -10,10 +11,12 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.dawnoftime.onceuponatown.Ouat;
+import org.dawnoftime.onceuponatown.PlayerItems;
 import org.dawnoftime.onceuponatown.blockentity.TownAnchorBlockEntity;
 import org.dawnoftime.onceuponatown.datapack.TradePriceDataHandler;
 import org.dawnoftime.onceuponatown.item.CommerceContractItem;
 import org.dawnoftime.onceuponatown.item.RecognitionMedalItem;
+import org.dawnoftime.onceuponatown.progress.PlayerProgress;
 import org.dawnoftime.onceuponatown.registry.ItemRegistry;
 import org.dawnoftime.onceuponatown.screen.TownHubMenu;
 import org.dawnoftime.onceuponatown.town.ContractEntry;
@@ -59,22 +62,18 @@ public record C2SDepositPacket(BlockPos anchorPos) {
                 NetworkHelper.sendStockUpdatePacket.accept(player, town.getStockUpdateData(packet.anchorPos()));
             }
 
-            // Recognition Medal deposit: unlock signature buildings from another village of the same culture.
+            // Recognition Medal deposit: buildings and weight from another village of the same culture.
             for (int i = 0; i < deposit.getContainerSize(); i++) {
                 ItemStack stack = deposit.getItem(i);
                 if (stack.isEmpty() || stack.getItem() != ItemRegistry.RECOGNITION_MEDAL) continue;
                 if (town.isMedalReceived()) continue;
-                String medalNamespace = RecognitionMedalItem.readNamespace(stack);
-                if (!medalNamespace.equals(town.getCultureNamespace())) continue;
-                Set<String> sigIds = RecognitionMedalItem.readSignatureIds(stack);
-                Set<String> eraIds = RecognitionMedalItem.readEraUnlockedIds(stack);
-                Set<String> allIds = new java.util.HashSet<>(sigIds);
-                allIds.addAll(eraIds);
-                town.addUnlockedBuildingIds(allIds);
-                town.receiveMedal(allIds);
+                if (!RecognitionMedalItem.readNamespace(stack).equals(town.getCultureNamespace())) continue;
+                town.receiveMedal(RecognitionMedalItem.read(stack));
                 deposit.setItem(i, ItemStack.EMPTY);
                 LevelTowns.get(level).markDirty();
-                NetworkHelper.sendTownHubPacket.accept(player, town.getHubData(packet.anchorPos(), level));
+                CompoundTag hubData = town.getHubData(packet.anchorPos(), level);
+                PlayerProgress.recordVisit(player, town, hubData);
+                NetworkHelper.sendTownHubPacket.accept(player, hubData);
                 break;
             }
 
@@ -91,8 +90,8 @@ public record C2SDepositPacket(BlockPos anchorPos) {
                 if (accepted <= 0) continue;
 
                 changed = true;
-                int sellPrice = TradePriceDataHandler.getSellPrice(item);
-                int quantity  = TradePriceDataHandler.getQuantity(item);
+                int sellPrice = TradePriceDataHandler.getSellPrice(town.getCultureNamespace(), item);
+                int quantity  = TradePriceDataHandler.getQuantity(town.getCultureNamespace(), item);
                 if (sellPrice > 0) totalEmeralds += sellPrice * (accepted / quantity);
 
                 int rejected = count - accepted;
@@ -101,13 +100,7 @@ public record C2SDepositPacket(BlockPos anchorPos) {
 
             if (changed) {
                 if (!town.isPlayerControlled()) {
-                    int emeraldsLeft = totalEmeralds;
-                    while (emeraldsLeft > 0) {
-                        int batch = Math.min(emeraldsLeft, 64);
-                        ItemStack reward = new ItemStack(Items.EMERALD, batch);
-                        if (!player.getInventory().add(reward)) player.drop(reward, false);
-                        emeraldsLeft -= batch;
-                    }
+                    PlayerItems.give(player, Items.EMERALD, totalEmeralds);
                 }
 
                 LevelTowns.get(level).markDirty();

@@ -1,8 +1,11 @@
 package org.dawnoftime.onceuponatown.datapack;
 
-import net.minecraft.server.MinecraftServer;
+import java.util.Map;
+import java.util.HashMap;
+import com.google.gson.JsonObject;
 import org.dawnoftime.onceuponatown.entity.ai.ActivityDef;
 import org.dawnoftime.onceuponatown.entity.ai.shared.SleepConfig;
+import org.dawnoftime.onceuponatown.entity.ai.shared.TradeSettings;
 import org.dawnoftime.onceuponatown.entity.ai.shared.WorkConfig;
 
 import java.util.List;
@@ -16,7 +19,7 @@ public class BeekeeperConfigDataHandler {
         public final float harvestSpeedMax;
         public final List<String> beeBuildings;
         public final List<ActivityDef> secondaryActivities;
-        public final List<String> productionBuildings;
+        public final TradeSettings trade;
         public final int bedtime;
         public final int wakeupTime;
         public final List<String> restBuildings;
@@ -24,7 +27,7 @@ public class BeekeeperConfigDataHandler {
         public Config(double walkSpeed, double workReach,
                       float harvestSpeedMin, float harvestSpeedMax,
                       List<String> beeBuildings, List<ActivityDef> secondaryActivities,
-                      List<String> productionBuildings,
+                      TradeSettings trade,
                       int bedtime, int wakeupTime, List<String> restBuildings) {
             this.walkSpeed = walkSpeed;
             this.workReach = workReach;
@@ -32,7 +35,7 @@ public class BeekeeperConfigDataHandler {
             this.harvestSpeedMax = harvestSpeedMax;
             this.beeBuildings = beeBuildings;
             this.secondaryActivities = secondaryActivities;
-            this.productionBuildings = productionBuildings;
+            this.trade = trade;
             this.bedtime = bedtime;
             this.wakeupTime = wakeupTime;
             this.restBuildings = restBuildings;
@@ -46,28 +49,25 @@ public class BeekeeperConfigDataHandler {
         @Override public List<String> getWorkBuildings()  { return beeBuildings; }
     }
 
-    private static Config loaded = null;
+    private static final Map<String, Config> configs = new HashMap<>();
 
-    public static Config get() { return loaded; }
+    public static Config get(String jobId) { return configs.get(jobId); }
 
-    public static void reload(MinecraftServer server) {
-        JobConfigParser.reload(server, "jobs/beekeeper.json", "beekeeper",
-            json -> {
-                var harvestSpeed = json.getAsJsonArray("harvest_speed");
-                return new Config(
-                    json.get("walk_speed").getAsDouble(),
-                    json.get("work_reach").getAsDouble(),
-                    harvestSpeed.get(0).getAsFloat(),
-                    harvestSpeed.get(1).getAsFloat(),
-                    JobConfigParser.parseStringList(json, "bee_buildings"),
-                    JobConfigParser.parseSecondaryActivities(json),
-                    JobConfigParser.parseStringList(json, "production_buildings"),
-                    JobConfigParser.optInt(json, "bedtime", -1),
-                    JobConfigParser.optInt(json, "wakeup_time", -1),
-                    JobConfigParser.parseStringList(json, "rest_buildings")
-                );
-            },
-            c -> loaded = c
-        );
+    public static void clear() { configs.clear(); }
+
+    public static void load(String jobId, JsonObject json) {
+        var harvestSpeed = json.getAsJsonArray("harvest_speed");
+        configs.put(jobId, new Config(
+            json.get("walk_speed").getAsDouble(),
+            json.get("work_reach").getAsDouble(),
+            harvestSpeed.get(0).getAsFloat(),
+            harvestSpeed.get(1).getAsFloat(),
+            JobConfigParser.parseIdList(jobId, json, "bee_buildings"),
+            JobConfigParser.parseSecondaryActivities(jobId, json),
+            JobConfigParser.parseTrade(jobId, json),
+            JobConfigParser.optInt(json, "bedtime", -1),
+            JobConfigParser.optInt(json, "wakeup_time", -1),
+            JobConfigParser.parseIdList(jobId, json, "rest_buildings")
+        ));
     }
 }

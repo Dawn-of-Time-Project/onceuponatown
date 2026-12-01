@@ -20,8 +20,10 @@ import org.dawnoftime.onceuponatown.client.gui.tooltip.BuildingProductionTooltip
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientBuildingProductionTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientContractTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientItemAndTitleTooltip;
+import org.dawnoftime.onceuponatown.client.gui.tooltip.ClientMedalTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ContractTooltip;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.ItemAndTitleTooltip;
+import org.dawnoftime.onceuponatown.client.gui.tooltip.MedalTooltip;
 import org.dawnoftime.onceuponatown.client.model.NpcModel;
 import org.dawnoftime.onceuponatown.client.renderer.NpcRenderer;
 import org.dawnoftime.onceuponatown.client.screen.TownHubScreen;
@@ -39,8 +41,10 @@ import org.dawnoftime.onceuponatown.network.C2SRequestNbtPacket;
 import org.dawnoftime.onceuponatown.network.C2SRequestStockPacket;
 import org.dawnoftime.onceuponatown.network.C2SToggleChatBroadcastPacket;
 import org.dawnoftime.onceuponatown.network.C2SToggleAutoUpgradePacket;
+import org.dawnoftime.onceuponatown.network.C2SCycleBuildPriorityPacket;
 import org.dawnoftime.onceuponatown.network.C2SUpgradeBuildingPacket;
 import org.dawnoftime.onceuponatown.network.C2SRepairBuildingPacket;
+import org.dawnoftime.onceuponatown.network.C2SDemolishBuildingPacket;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
 import org.dawnoftime.onceuponatown.network.S2CBuildingDefsPacket;
 import org.dawnoftime.onceuponatown.network.S2CBuildingListPacket;
@@ -123,6 +127,7 @@ public class OuatFabricClient implements ClientModInitializer {
             if (component instanceof ItemAndTitleTooltip t) return new ClientItemAndTitleTooltip(t);
             if (component instanceof BuildingProductionTooltip t) return new ClientBuildingProductionTooltip(t);
             if (component instanceof ContractTooltip t) return new ClientContractTooltip(t);
+            if (component instanceof MedalTooltip t) return new ClientMedalTooltip(t);
             return null;
         });
         NetworkHelper.sendQueueBuildingPacket = (pos, defId) -> {
@@ -144,6 +149,11 @@ public class OuatFabricClient implements ClientModInitializer {
             var buf = PacketByteBufs.create();
             new C2SRepairBuildingPacket(pos, worldPosLong).encode(buf);
             ClientPlayNetworking.send(C2SRepairBuildingPacket.ID, buf);
+        };
+        NetworkHelper.sendDemolishBuildingPacket = (pos, worldPosLong) -> {
+            var buf = PacketByteBufs.create();
+            new C2SDemolishBuildingPacket(pos, worldPosLong).encode(buf);
+            ClientPlayNetworking.send(C2SDemolishBuildingPacket.ID, buf);
         };
         NetworkHelper.sendSelectEraPathPacket = (pos, pathId) -> {
             var buf = PacketByteBufs.create();
@@ -184,6 +194,11 @@ public class OuatFabricClient implements ClientModInitializer {
             var buf = PacketByteBufs.create();
             new C2SToggleAutoUpgradePacket(pos).encode(buf);
             ClientPlayNetworking.send(C2SToggleAutoUpgradePacket.ID, buf);
+        };
+        NetworkHelper.sendCycleBuildPriorityPacket = pos -> {
+            var buf = PacketByteBufs.create();
+            new C2SCycleBuildPriorityPacket(pos).encode(buf);
+            ClientPlayNetworking.send(C2SCycleBuildPriorityPacket.ID, buf);
         };
         NetworkHelper.sendRequestNbtPacket = (pos, path) -> {
             var buf = PacketByteBufs.create();

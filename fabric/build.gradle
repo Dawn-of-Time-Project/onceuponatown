@@ -13,6 +13,8 @@ dependencies {
     modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
     implementation group: 'com.google.code.findbugs', name: 'jsr305', version: '3.0.1'
     implementation project(":common")
+    // Recipe viewer, loaded in dev runs only
+    modLocalRuntime "mezz.jei:jei-1.20.1-fabric:15.20.0.135"
 }
 
 publishMods {

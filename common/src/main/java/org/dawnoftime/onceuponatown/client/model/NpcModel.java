@@ -14,6 +14,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.UseAnim;
 import org.dawnoftime.onceuponatown.Ouat;
 import org.dawnoftime.onceuponatown.entity.Npc;
+import org.dawnoftime.onceuponatown.entity.ai.shared.NpcMeal;
 
 public class NpcModel<T extends Npc> extends HumanoidModel<T> {
     public static final ModelLayerLocation LAYER_LOCATION = new ModelLayerLocation(new ResourceLocation(Ouat.MOD_ID, "npc"), "main_layer");
@@ -123,9 +124,8 @@ public class NpcModel<T extends Npc> extends HumanoidModel<T> {
         this.leftArm.x     +=  0.75F;
 
         // Tilt head down only during the active eating phase (particles + sound window).
-        // Phase is relative to when eating started so the animation stays in sync with particles.
-        float phase = (ageInTicks - npc.getEatStartTick()) % 200f;
-        if (phase >= 10f && phase < 60f) {
+        // The phase comes from the server clock, so head, sound and particles stay aligned.
+        if (NpcMeal.isActivePhase(npc.getEatPhase())) {
             this.head.xRot = 0.38F;
             this.hat.xRot  = this.head.xRot;
         }

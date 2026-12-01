@@ -23,7 +23,7 @@ public final class TerrainMatchedPlacer {
 
     // Places a terrain-matching structure (road NBT) by anchoring each XZ column to the solid terrain surface.
     // No deletions, no DIRT_PATH special-casing. Every non-air block in the NBT is placed.
-    // SchematicConstants.SCAN_IGNORE_BLOCKS (vegetation, logs, surface features) are skipped during the downward terrain scan.
+    // SchematicConstants.SCAN_IGNORE (vegetation, logs, surface features) are skipped during the downward terrain scan.
     public static boolean placeTerrainMatched(ServerLevel level, BlockPos originPos,
                                                ResourceLocation nbtLocation, Rotation rotation) {
         return placeTerrainMatchedImpl(level, originPos, nbtLocation, rotation, null, null);
@@ -69,12 +69,12 @@ public final class TerrainMatchedPlacer {
             int wx = originPos.getX() + column.get(0).localPos().getX();
             int wz = originPos.getZ() + column.get(0).localPos().getZ();
 
-            // Scan downward; skip SCAN_IGNORE_BLOCKS, stop at first solid block (Filter B).
+            // Scan downward; skip SCAN_IGNORE blocks, stop at first solid block (Filter B).
             int scanStart = level.getHeight(Heightmap.Types.WORLD_SURFACE, wx, wz) - 1;
             int terrainY = Integer.MIN_VALUE;
             for (int y = scanStart; y >= level.getMinBuildHeight(); y--) {
                 BlockState bs = level.getBlockState(new BlockPos(wx, y, wz));
-                if (!bs.isAir() && !SchematicConstants.SCAN_IGNORE_BLOCKS.contains(bs.getBlock())) {
+                if (!bs.isAir() && !bs.is(SchematicConstants.SCAN_IGNORE)) {
                     terrainY = y;
                     break;
                 }
@@ -97,31 +97,14 @@ public final class TerrainMatchedPlacer {
         return true;
     }
 
-    // Computes the block list for a terrain-matched structure with Y offsets pre-applied per XZ column,
-    // without placing any block in the world. localPos() in each returned SchematicBlock is expressed
-    // relative to originPos, so BuildGoal.tickBuilding() can place them via getOrigin().offset(localPos).
-    // Also populates obstacleOut with the world positions of blocks whose ID appears in obstacleBlockIds.
-    public static List<SchematicBlock> prepareTerrainMatchedBlocks(ServerLevel level, BlockPos originPos,
-                                                                    ResourceLocation nbtLocation, Rotation rotation,
-                                                                    List<String> obstacleBlockIds, List<BlockPos> obstacleOut) {
-        Optional<StructureTemplate> templateOpt = level.getStructureManager().get(nbtLocation);
-        if (templateOpt.isEmpty()) {
-            LOGGER.error("[OUAT] NBT not found: {}", nbtLocation);
-            return List.of();
-        }
-
-        boolean collect = obstacleBlockIds != null && !obstacleBlockIds.isEmpty() && obstacleOut != null;
-
-        List<SchematicBlock> blocks = SchematicReader.readSortedBlocks(templateOpt.get(), rotation).blocks();
-
-        Map<Long, List<SchematicBlock>> columns = new HashMap<>();
-        for (SchematicBlock b : blocks) {
-            long key = BlockPos.asLong(b.localPos().getX(), 0, b.localPos().getZ());
-            columns.computeIfAbsent(key, k -> new ArrayList<>()).add(b);
-        }
-
-        List<SchematicBlock> result = new ArrayList<>();
-        for (List<SchematicBlock> column : columns.values()) {
+    // Y offset of every template column, from the solid terrain surface found under it, keyed by the
+    // rotated local XZ of the column. Columns without ground are left out.
+    // Must be computed before any block of the structure is placed, otherwise its own blocks count as ground.
+    public static Map<Long, Integer> computeColumnOffsets(ServerLevel level, BlockPos originPos,
+                                                           ResourceLocation nbtLocation, Rotation rotation) {
+        Map<Long, Integer> offsets = new HashMap<>();
+        for (Map.Entry<Long, List<SchematicBlock>> entry : readColumns(level, nbtLocation, rotation).entrySet()) {
+            List<SchematicBlock> column = entry.getValue();
             int templateFloorY = Integer.MAX_VALUE;
             for (SchematicBlock b : column) {
                 if (b.localPos().getY() < templateFloorY) templateFloorY = b.localPos().getY();
@@ -134,7 +117,7 @@ public final class TerrainMatchedPlacer {
             int terrainY = Integer.MIN_VALUE;
             for (int y = scanStart; y >= level.getMinBuildHeight(); y--) {
                 BlockState bs = level.getBlockState(new BlockPos(wx, y, wz));
-                if (!bs.isAir() && !SchematicConstants.SCAN_IGNORE_BLOCKS.contains(bs.getBlock())) {
+                if (!bs.isAir() && !bs.is(SchematicConstants.SCAN_IGNORE)) {
                     terrainY = y;
                     break;
                 }
@@ -142,10 +125,30 @@ public final class TerrainMatchedPlacer {
 
             if (terrainY == Integer.MIN_VALUE) continue;
 
-            int deltaY = terrainY - templateFloorY;
+            offsets.put(entry.getKey(), terrainY - templateFloorY);
+        }
 
-            for (SchematicBlock b : column) {
-                BlockPos worldPos = new BlockPos(wx, b.localPos().getY() + deltaY, wz);
+        return offsets;
+    }
+
+    // Computes the block list for a terrain-matched structure with the given Y offset applied per XZ column,
+    // without placing any block in the world. localPos() in each returned SchematicBlock is expressed
+    // relative to originPos, so BuildGoal.tickBuilding() can place them via getOrigin().offset(localPos).
+    // Also populates obstacleOut with the world positions of blocks whose ID appears in obstacleBlockIds.
+    public static List<SchematicBlock> prepareTerrainMatchedBlocks(ServerLevel level, BlockPos originPos,
+                                                                    ResourceLocation nbtLocation, Rotation rotation,
+                                                                    Map<Long, Integer> columnOffsets,
+                                                                    List<String> obstacleBlockIds, List<BlockPos> obstacleOut) {
+        boolean collect = obstacleBlockIds != null && !obstacleBlockIds.isEmpty() && obstacleOut != null;
+
+        List<SchematicBlock> result = new ArrayList<>();
+        for (Map.Entry<Long, List<SchematicBlock>> entry : readColumns(level, nbtLocation, rotation).entrySet()) {
+            Integer deltaY = columnOffsets.get(entry.getKey());
+            if (deltaY == null) continue;
+
+            for (SchematicBlock b : entry.getValue()) {
+                BlockPos worldPos = new BlockPos(originPos.getX() + b.localPos().getX(),
+                    b.localPos().getY() + deltaY, originPos.getZ() + b.localPos().getZ());
                 BlockPos localPos = worldPos.subtract(originPos);
                 result.add(new SchematicBlock(localPos, b.state(), b.nbt()));
                 if (collect) {
@@ -156,6 +159,23 @@ public final class TerrainMatchedPlacer {
         }
 
         return result;
+    }
+
+    // Template blocks grouped by rotated local XZ column.
+    private static Map<Long, List<SchematicBlock>> readColumns(ServerLevel level, ResourceLocation nbtLocation,
+                                                                Rotation rotation) {
+        Optional<StructureTemplate> templateOpt = level.getStructureManager().get(nbtLocation);
+        if (templateOpt.isEmpty()) {
+            LOGGER.error("[OUAT] NBT not found: {}", nbtLocation);
+            return Map.of();
+        }
+
+        Map<Long, List<SchematicBlock>> columns = new HashMap<>();
+        for (SchematicBlock b : SchematicReader.readSortedBlocks(templateOpt.get(), rotation).blocks()) {
+            long key = BlockPos.asLong(b.localPos().getX(), 0, b.localPos().getZ());
+            columns.computeIfAbsent(key, k -> new ArrayList<>()).add(b);
+        }
+        return columns;
     }
 
     // Returns the Y where a terrain_matching structure should be placed.

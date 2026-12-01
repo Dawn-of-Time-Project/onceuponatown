@@ -1,5 +1,6 @@
 package org.dawnoftime.onceuponatown.tick;
 
+import org.dawnoftime.onceuponatown.Ids;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -7,6 +8,7 @@ import net.minecraft.world.level.ChunkPos;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.dawnoftime.onceuponatown.entity.Npc;
+import org.dawnoftime.onceuponatown.entity.ai.NpcJobRegistry;
 import org.dawnoftime.onceuponatown.registry.EntityRegistry;
 import org.dawnoftime.onceuponatown.town.ActiveBuildState;
 import org.dawnoftime.onceuponatown.town.LevelTowns;
@@ -38,14 +40,10 @@ public class TickScheduler {
 
                 if (runEverySecond) ProductionManager.tick(town, level, gameTime, anchorKey);
                 FoodManager.tick(town, level, gameTime, anchorKey);
+                if (runEverySecond) SleepManager.tick(town, level);
                 tickQuests(town, level, gameTime, anchorKey);
                 EraManager.tick(town, level, gameTime, anchorKey);
-                BuilderJobController.tick(town, level, gameTime, anchorKey);
-                FarmerJobController.tick(town, level, gameTime, anchorKey);
-                HerderJobController.tick(town, level, gameTime, anchorKey);
-                LumberjackJobController.tick(town, level, gameTime, anchorKey);
-                BeekeeperJobController.tick(town, level, gameTime, anchorKey);
-                StandJobController.tick(town, level, gameTime, anchorKey);
+                NpcJobController.tick(town, level, gameTime, anchorKey);
 
                 // Spawn NPCs for each slot up to targetBuilderCount, once a player is nearby.
                 if (runEverySecond) {
@@ -56,6 +54,7 @@ public class TickScheduler {
                         boolean dirty = false;
                         for (Map.Entry<String, Integer> jobEntry : town.getTargetNpcCounts().entrySet()) {
                             String jobId = jobEntry.getKey();
+                            if (!NpcJobRegistry.exists(jobId)) continue;
                             int targetCount = jobEntry.getValue();
                             List<UUID> ids = town.getNpcsByJob(jobId);
                             for (int slot = 0; slot < targetCount; slot++) {
@@ -120,6 +119,7 @@ public class TickScheduler {
         Map<String, Long> lastCompleted = town.getQuestDefLastCompleted();
 
         for (QuestDef def : QuestDataHandler.getAll()) {
+            if (!Ids.culture(def.id()).equals(town.getCultureNamespace())) continue;
 
             if ("SITE_CLEARANCE".equals(def.type())) {
                 String targetDefId = def.targetBuildingDefId();
@@ -137,7 +137,7 @@ public class TickScheduler {
                 continue;
             }
 
-            // Standard flow for TASK and NOTE
+            // Standard flow for TASK
             if (QuestManager.isAlreadyActive(def, town.getActiveQuests())) continue;
 
             if ("TASK".equals(def.type())) {

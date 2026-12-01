@@ -18,16 +18,21 @@ public class TownHubMenu extends AbstractContainerMenu {
     public static final int COLS = 8;
     public static final int CHEST_SIZE = ROWS * COLS;   // 32
     public static final int DEPOSIT_SLOTS = 8;
+    // Menu button sent by the client to get the deposit slots back
+    public static final int RETURN_DEPOSIT_BUTTON = 0;
 
     private final SimpleContainer chestContainer;
     private final SimpleContainer depositContainer;
     private final BlockPos anchorPos;
+    private final Town town;                    // server only, null on the client
+    private int openTradeSlots = DEPOSIT_SLOTS; // client only, pushed by the screen
 
     public TownHubMenu(int syncId, Inventory playerInventory) {
         super(MenuRegistry.TOWN_HUB, syncId);
         this.chestContainer = new SimpleContainer(CHEST_SIZE);
         this.depositContainer = new SimpleContainer(DEPOSIT_SLOTS);
         this.anchorPos = null;
+        this.town = null;
         addSlots(playerInventory);
     }
 
@@ -36,10 +41,14 @@ public class TownHubMenu extends AbstractContainerMenu {
         this.chestContainer = buildContainer(town);
         this.depositContainer = new SimpleContainer(DEPOSIT_SLOTS);
         this.anchorPos = anchorPos;
+        this.town = town;
         addSlots(playerInventory);
     }
 
     public BlockPos getAnchorPos() { return anchorPos; }
+
+    public int getOpenTradeSlots() { return town != null ? town.getOpenTradeSlots() : openTradeSlots; }
+    public void setOpenTradeSlots(int open) { this.openTradeSlots = open; }
 
     public void loadVisibleWindow(List<ItemStack> items, int scrollOffset) {
         int startIndex = scrollOffset * COLS;
@@ -70,9 +79,12 @@ public class TownHubMenu extends AbstractContainerMenu {
             }
         }
 
-        // Blue exchange zone (32-39): 8 slots at Y=90
+        // Blue exchange zone (32-39): 8 slots at Y=90, the ones beyond the open count refuse items
         for (int col = 0; col < DEPOSIT_SLOTS; col++) {
-            addSlot(new Slot(depositContainer, col, 8 + col * 18, 90));
+            final int exchangeIndex = col;
+            addSlot(new Slot(depositContainer, col, 8 + col * 18, 90) {
+                @Override public boolean mayPlace(ItemStack stack) { return exchangeIndex < getOpenTradeSlots(); }
+            });
         }
 
         // Player inventory (40-66)
@@ -95,14 +107,15 @@ public class TownHubMenu extends AbstractContainerMenu {
     @Override
     public void removed(Player player) {
         super.removed(player);
-        // Return any items left in deposit slots to the player
-        for (int i = 0; i < depositContainer.getContainerSize(); i++) {
-            ItemStack stack = depositContainer.getItem(i);
-            if (!stack.isEmpty()) {
-                player.addItem(stack);
-                depositContainer.setItem(i, ItemStack.EMPTY);
-            }
-        }
+        // Vanilla return of the deposit slots: into the inventory, dropped if it does not fit
+        clearContainer(player, depositContainer);
+    }
+
+    @Override
+    public boolean clickMenuButton(Player player, int id) {
+        if (id != RETURN_DEPOSIT_BUTTON) return false;
+        clearContainer(player, depositContainer);
+        return true;
     }
 
     @Override

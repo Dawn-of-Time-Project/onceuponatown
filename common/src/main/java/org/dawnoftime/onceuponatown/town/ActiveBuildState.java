@@ -17,5 +17,8 @@ public record ActiveBuildState(
     List<ItemCost> cost,
     String queueDefId,
     long queueEntryId,
-    int fromLevel  // -2 = Repair, -1 = NewBuild, >= 0 = Upgrade (the level being upgraded from)
-) {}
+    int fromLevel,  // -3 = Demolition, -2 = Repair, -1 = NewBuild, >= 0 = Upgrade (the level being upgraded from)
+    BuildProgress progress
+) {
+    public static final int DEMOLITION = -3;
+}

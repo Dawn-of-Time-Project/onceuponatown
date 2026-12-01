@@ -1,4 +1,5 @@
 {
+  "type": "merchant",
   "walk_speed": 0.6,
 
   "rest_buildings": ["merchant_shop", "house", "house_2", "house_3"],
@@ -6,5 +7,9 @@
   "wakeup_time": 1000,
 
   "work_buildings": ["market", "merchant_shop"],
-  "work_stand_type": "merchant"
+  "work_stand_type": "merchant",
+
+  "trade_scope": "village",
+  "sells_contracts": true,
+  "trade_while_working": true
 }

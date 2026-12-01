@@ -10,6 +10,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.dawnoftime.onceuponatown.Ouat;
+import org.dawnoftime.onceuponatown.PlayerItems;
 import org.dawnoftime.onceuponatown.blockentity.TownAnchorBlockEntity;
 import org.dawnoftime.onceuponatown.datapack.TradePriceDataHandler;
 import org.dawnoftime.onceuponatown.screen.TownHubMenu;
@@ -59,6 +60,7 @@ public record C2SBuyPacket(BlockPos anchorPos, List<Entry> requested) {
             List<ItemStack> toGive = new ArrayList<>();
             List<ItemCost> toRemove = new ArrayList<>();
             int totalCost = 0;
+            int usedSlots = 0;
 
             for (Entry entry : packet.requested()) {
                 if (entry.count() <= 0) continue;
@@ -66,9 +68,9 @@ public record C2SBuyPacket(BlockPos anchorPos, List<Entry> requested) {
                 if (rl == null) continue;
                 Item item = BuiltInRegistries.ITEM.get(rl);
                 if (item == null || item == Items.AIR) continue;
-                int price    = TradePriceDataHandler.getBuyPrice(item);
+                int price    = TradePriceDataHandler.getBuyPrice(town.getCultureNamespace(), item);
                 if (price <= 0) continue;
-                int quantity = TradePriceDataHandler.getQuantity(item);
+                int quantity = TradePriceDataHandler.getQuantity(town.getCultureNamespace(), item);
                 int lots     = entry.count() / quantity;
                 if (lots <= 0) continue;
                 int actualCount = lots * quantity;
@@ -76,35 +78,21 @@ public record C2SBuyPacket(BlockPos anchorPos, List<Entry> requested) {
                 totalCost += price * lots;
                 toGive.add(new ItemStack(item, actualCount));
                 toRemove.add(new ItemCost(item, actualCount));
+                usedSlots += (actualCount + 63) / 64;
             }
 
-            if (toGive.isEmpty()) return;
+            if (toGive.isEmpty() || usedSlots > town.getOpenTradeSlots()) return;
 
             if (!town.isPlayerControlled()) {
-                // Verify player has enough emeralds
-                int playerEmeralds = 0;
-                for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-                    ItemStack s = player.getInventory().getItem(i);
-                    if (s.is(Items.EMERALD)) playerEmeralds += s.getCount();
-                }
-                if (playerEmeralds < totalCost) return;
-
-                // Deduct emeralds from player
-                int remaining = totalCost;
-                for (int i = 0; i < player.getInventory().getContainerSize() && remaining > 0; i++) {
-                    ItemStack s = player.getInventory().getItem(i);
-                    if (!s.is(Items.EMERALD)) continue;
-                    int remove = Math.min(remaining, s.getCount());
-                    s.shrink(remove);
-                    remaining -= remove;
-                    if (s.isEmpty()) player.getInventory().setItem(i, ItemStack.EMPTY);
-                }
+                // Verify player has enough emeralds, then deduct them
+                if (PlayerItems.count(player, Items.EMERALD) < totalCost) return;
+                PlayerItems.take(player, Items.EMERALD, totalCost);
             }
 
             // Remove from village stock and give items to player
             town.getTownInventory().removeStock(toRemove);
             for (ItemStack give : toGive) {
-                player.addItem(give);
+                PlayerItems.give(player, give);
             }
 
             LevelTowns.get(level).markDirty();

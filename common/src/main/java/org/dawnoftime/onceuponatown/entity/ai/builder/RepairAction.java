@@ -38,7 +38,6 @@ public class RepairAction implements BuilderAction {
         this.def = def;
         this.town = town;
         this.targetPos = resolveTargetPos(level, building, def);
-        town.addUnderUpgrade(building.worldPos);
     }
 
     private static BlockPos resolveTargetPos(ServerLevel level, PlacedBuilding building, BuildingDef def) {
@@ -52,6 +51,9 @@ public class RepairAction implements BuilderAction {
     public BlockPos getTargetPos() {
         return targetPos;
     }
+
+    @Override
+    public String getDefId() { return def.id; }
 
     @Override
     public BlockPos getOrigin() { return building.worldPos; }
@@ -102,7 +104,6 @@ public class RepairAction implements BuilderAction {
 
     @Override
     public void onComplete(ServerLevel level, Npc npc) {
-        town.removeUnderUpgrade(building.worldPos);
         if (!pendingMarkerPositions.isEmpty()) {
             building.setBarrierPositions(pendingMarkerPositions);
             building.discoverStands(level, def);
@@ -113,6 +114,11 @@ public class RepairAction implements BuilderAction {
 
     @Override
     public boolean isFailed() { return false; }
+
+    @Override
+    public Optional<net.minecraft.world.level.levelgen.structure.BoundingBox> getWorkBounds(ServerLevel level) {
+        return Optional.of(building.bb);
+    }
 
     @Override
     public void saveTo(CompoundTag tag) {}

@@ -60,9 +60,8 @@ public record C2SVerifyClearancePacket(BlockPos anchorPos, String questId) {
             BuildingDef buildingDef = BuildingDataHandler.get(target.defId).orElse(null);
             if (buildingDef == null || buildingDef.obstacleBlocks.isEmpty()) return;
 
-            // For roads placed after obstacle-capture was added: use precise recorded positions.
-            // For older roads (obstaclePositions empty): fall back to a live bounding-box scan so
-            // the player still has to actually clear the blocks.
+            // Roads built by a builder have recorded positions. Roads generated with the village have none,
+            // so their bounding box is scanned when the player asks.
             List<BlockPos> positionsToCheck;
             if (!target.obstaclePositions.isEmpty()) {
                 positionsToCheck = target.obstaclePositions;
@@ -93,7 +92,7 @@ public record C2SVerifyClearancePacket(BlockPos anchorPos, String questId) {
 
         // Scans the bounding box of a road (plus a few blocks above for fallen trunks) and
         // returns every position that currently holds an obstacle block.
-        // Used as a fallback when obstaclePositions was not recorded at placement time.
+        // Used when no obstacle position was recorded at placement time.
         private static List<BlockPos> scanBoundingBoxForObstacles(ServerLevel level,
                 net.minecraft.world.level.levelgen.structure.BoundingBox bb,
                 List<String> obstacleBlocks) {

@@ -1,5 +1,6 @@
 package org.dawnoftime.onceuponatown.network;
 
+import org.dawnoftime.onceuponatown.town.FeatureGates;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -27,6 +28,7 @@ public record C2SToggleAutoUpgradePacket(BlockPos anchorPos) {
             if (!(level.getBlockEntity(packet.anchorPos()) instanceof TownAnchorBlockEntity)) return;
             Town town = LevelTowns.get(level).getTownAt(packet.anchorPos()).orElse(null);
             if (town == null) return;
+            if (town.isLocked(FeatureGates.Feature.AUTO_UPGRADE)) return;
             town.setAutoUpgradeEnabled(!town.isAutoUpgradeEnabled());
             LevelTowns.get(level).markDirty();
             NetworkHelper.pushEraUpdateToWatchers(level, town, packet.anchorPos());

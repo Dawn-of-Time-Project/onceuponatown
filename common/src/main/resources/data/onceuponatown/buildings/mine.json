@@ -41,12 +41,6 @@
     },
     {
       "type": "mine_spot",
-      "associated_block": "minecraft:clay",
-      "radius": 2,
-      "tool": "minecraft:wooden_shovel"
-    },
-    {
-      "type": "mine_spot",
       "associated_block": "minecraft:coal_ore",
       "radius": 2,
       "tool": "minecraft:stone_pickaxe"
@@ -58,34 +52,6 @@
       "item": "minecraft:cobblestone",
       "amount": 3,
       "every_ticks": 1800,
-      "slots": 1,
-      "slot_size": 64
-    },
-    {
-      "item": "minecraft:granite",
-      "amount": 1,
-      "every_ticks": 2200,
-      "slots": 1,
-      "slot_size": 64
-    },
-    {
-      "item": "minecraft:andesite",
-      "amount": 1,
-      "every_ticks": 2200,
-      "slots": 1,
-      "slot_size": 64
-    },
-    {
-      "item": "minecraft:diorite",
-      "amount": 1,
-      "every_ticks": 2200,
-      "slots": 1,
-      "slot_size": 64
-    },
-    {
-      "item": "minecraft:tuff",
-      "amount": 1,
-      "every_ticks": 2200,
       "slots": 1,
       "slot_size": 64
     },
@@ -114,20 +80,12 @@
       "unlock_at_level": 3
     },
     {
-      "item": "minecraft:clay_ball",
-      "amount": 1,
-      "every_ticks": 3000,
-      "slots": 1,
-      "slot_size": 64,
-      "unlock_at_level": 4
-    },
-    {
       "item": "minecraft:raw_iron",
       "amount": 1,
       "every_ticks": 3200,
       "slots": 1,
       "slot_size": 64,
-      "unlock_at_level": 5
+      "unlock_at_level": 6
     }
   ],
 

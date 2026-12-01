@@ -1,5 +1,6 @@
 package org.dawnoftime.onceuponatown.network;
 
+import org.dawnoftime.onceuponatown.town.FeatureGates;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -28,6 +29,7 @@ public record C2SRepairBuildingPacket(BlockPos anchorPos, long buildingWorldPos)
             if (!(level.getBlockEntity(packet.anchorPos()) instanceof TownAnchorBlockEntity)) return;
             Town town = LevelTowns.get(level).getTownAt(packet.anchorPos()).orElse(null);
             if (town == null) return;
+            if (town.isLocked(FeatureGates.Feature.MAP_REPAIR)) return;
             boolean queued = town.tryQueueRepair(BlockPos.of(packet.buildingWorldPos()), level);
             if (queued) {
                 LevelTowns.get(level).markDirty();

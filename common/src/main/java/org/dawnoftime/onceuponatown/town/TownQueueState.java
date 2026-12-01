@@ -29,6 +29,17 @@ public class TownQueueState {
     private final Map<Item, Integer> queueReservedStock = new HashMap<>();
     private long nextEntryId = 0L;
     private final Map<Integer, ActiveBuildState> activeBuilds = new HashMap<>();
+    // Transient: set when idle villagers may have new work. Not persisted.
+    private boolean workChanged = false;
+
+    public void markWorkChanged() { workChanged = true; }
+
+    // True once per change: reading it clears it.
+    public boolean consumeWorkChanged() {
+        boolean changed = workChanged;
+        workChanged = false;
+        return changed;
+    }
 
     // -- Queue access --
 
@@ -43,6 +54,7 @@ public class TownQueueState {
     // Adds a raw entry -- caller is responsible for affordability and weight checks.
     public void addEntry(QueueEntry entry) {
         constructionQueue.add(entry);
+        markWorkChanged();
     }
 
     // Reserves resources for an entry (called by Town after guard checks pass).
@@ -63,6 +75,7 @@ public class TownQueueState {
         if (index < 0 || index >= constructionQueue.size()) return List.of();
         QueueEntry entry = constructionQueue.get(index);
         constructionQueue.remove(index);
+        markWorkChanged();
         return getEntryCost(entry);
     }
 
@@ -99,6 +112,7 @@ public class TownQueueState {
                     }
                 }
                 constructionQueue.remove(i);
+                markWorkChanged();
             }
         }
         return refunds;
@@ -125,6 +139,7 @@ public class TownQueueState {
             QueueEntry entry = constructionQueue.get(i);
             if (entry instanceof QueueEntry.NewBuild nb && nb.planned() && nb.defId().equals(defId)) {
                 constructionQueue.set(i, new QueueEntry.NewBuild(nb.entryId(), defId, true, false, nb.residentTrack()));
+                markWorkChanged();
                 return true;
             }
         }
@@ -156,17 +171,14 @@ public class TownQueueState {
             .anyMatch(e -> e instanceof QueueEntry.Upgrade u && u.locked() && !u.planned());
     }
 
-    // Count of real (non-planned) locked autonomous Upgrade entries currently in the queue.
-    public int countRealAutonomousUpgradeEntries() {
+    // Count of distinct buildings that have at least one locked Upgrade entry (real or planned).
+    // Several stacked entries on the same building (e.g. Town Hall after chained eras) count as one,
+    // since only one builder can work on a given building at a time.
+    public int countLockedUpgradeBuildings() {
         return (int) constructionQueue.stream()
-            .filter(e -> e instanceof QueueEntry.Upgrade u && u.locked() && !u.planned())
-            .count();
-    }
-
-    // Count of planned locked autonomous Upgrade entries currently waiting for stock.
-    public int countPlannedAutonomousUpgradeEntries() {
-        return (int) constructionQueue.stream()
-            .filter(e -> e instanceof QueueEntry.Upgrade u && u.locked() && u.planned())
+            .filter(e -> e instanceof QueueEntry.Upgrade u && u.locked())
+            .map(e -> ((QueueEntry.Upgrade) e).buildingWorldPos())
+            .distinct()
             .count();
     }
 
@@ -177,7 +189,8 @@ public class TownQueueState {
             QueueEntry e = constructionQueue.get(i);
             if (e instanceof QueueEntry.Upgrade u && u.locked() && u.planned()) {
                 constructionQueue.set(i, new QueueEntry.Upgrade(
-                    u.entryId(), u.defId(), u.buildingWorldPos(), u.fromLevel(), true, false));
+                    u.entryId(), u.defId(), u.buildingWorldPos(), u.fromLevel(), true, false, u.free()));
+                markWorkChanged();
                 return true;
             }
         }
@@ -191,13 +204,24 @@ public class TownQueueState {
     public ActiveBuildState getActiveBuild(int slot)              { return activeBuilds.get(slot); }
     public Map<Integer, ActiveBuildState> getActiveBuilds()       { return Collections.unmodifiableMap(activeBuilds); }
 
+    public void clearActiveBuildOf(long entryId) {
+        activeBuilds.values().removeIf(s -> s.queueEntryId() == entryId);
+    }
+
+    public void markDemolitionStarted(long entryId) {
+        int index = findQueueIndex(entryId);
+        QueueEntry.Demolish entry = (QueueEntry.Demolish) constructionQueue.get(index);
+        constructionQueue.set(index, new QueueEntry.Demolish(entryId, entry.defId(), entry.buildingWorldPos(), true));
+        markWorkChanged();
+    }
+
     // -- Cost resolution --
 
     List<ItemCost> getEntryCost(QueueEntry entry) {
         if (entry instanceof QueueEntry.NewBuild nb) {
             BuildingDef def = BuildingDataHandler.get(nb.defId()).orElse(null);
             return def != null ? def.constructionCost : List.of();
-        } else if (entry instanceof QueueEntry.Upgrade u) {
+        } else if (entry instanceof QueueEntry.Upgrade u && !u.planned() && !u.free()) {
             BuildingDef def = BuildingDataHandler.get(u.defId()).orElse(null);
             if (def != null && u.fromLevel() < def.upgrades.size()) {
                 return def.upgrades.get(u.fromLevel()).upgradeCost();
@@ -273,6 +297,7 @@ public class TownQueueState {
         if (s.queueDefId() != null) tag.putString("QueueDefId", s.queueDefId());
         if (s.queueEntryId() >= 0) tag.putLong("QueueEntryId", s.queueEntryId());
         tag.putInt("FromLevel", s.fromLevel());
+        tag.put("Progress", s.progress().toNbt());
         return tag;
     }
 
@@ -300,7 +325,8 @@ public class TownQueueState {
         String queueDefId = tag.contains("QueueDefId") ? tag.getString("QueueDefId") : null;
         long queueEntryId = tag.contains("QueueEntryId") ? tag.getLong("QueueEntryId") : -1L;
         int fromLevel = tag.contains("FromLevel") ? tag.getInt("FromLevel") : -1;
+        BuildProgress progress = BuildProgress.fromNbt(tag.getCompound("Progress"));
         return new ActiveBuildState(defId, placementPos, rotation, connectionPos, connectionDir,
-            connectionTarget, entryConnectorPos, cost, queueDefId, queueEntryId, fromLevel);
+            connectionTarget, entryConnectorPos, cost, queueDefId, queueEntryId, fromLevel, progress);
     }
 }

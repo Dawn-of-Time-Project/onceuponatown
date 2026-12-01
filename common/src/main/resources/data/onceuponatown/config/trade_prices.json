@@ -1,4 +1,7 @@
 {
+  "base_trade_slots": 3,
+  "contract": { "price": 10, "base_ratio": 0.03 },
+
   "prices": [
     { "item": "minecraft:oak_log",            "buy": 2, "sell": 1, "quantity": 30 },
     { "item": "minecraft:oak_wood",           "buy": 2, "sell": 1, "quantity": 25 },

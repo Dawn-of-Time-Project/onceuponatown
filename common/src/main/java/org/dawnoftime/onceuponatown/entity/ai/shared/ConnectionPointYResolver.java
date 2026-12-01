@@ -22,11 +22,11 @@ public class ConnectionPointYResolver {
         if (scanStart < 0) return point;
         for (int y = scanStart; y >= level.getMinBuildHeight(); y--) {
             BlockState bs = level.getBlockState(new BlockPos(wx, y, wz));
-            if (!bs.isAir() && (!SchematicConstants.SCAN_IGNORE_BLOCKS.contains(bs.getBlock()) || bs.is(Blocks.JIGSAW))) {
+            if (!bs.isAir() && (!bs.is(SchematicConstants.SCAN_IGNORE) || bs.is(Blocks.JIGSAW))) {
                 if (y == point.pos().getY()) return point;
                 return new ConnectionPoint(
                     new BlockPos(wx, y, wz),
-                    point.direction(), point.targetName(), point.insertionOrder()
+                    point.direction(), point.targetName(), point.insertionOrder(), point.sourcePos()
                 );
             }
         }

@@ -1,0 +1,9 @@
+{
+  "upgrade_panel":  { "min_era": 3 },
+  "medal":          { "min_era": 4 },
+  "map_repair":     { "min_era": 3 },
+  "auto_upgrade":   { "player_controlled_only": true },
+  "build_priority": { "player_controlled_only": true },
+  "map_demolition": { "player_controlled_only": true },
+  "trade_slots": [2, 3, 4, 5, 6, 7, 8]
+}

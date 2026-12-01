@@ -1,4 +1,5 @@
 {
+  "type": "herder",
   "walk_speed": 0.6,
 
   "work_buildings": ["cow_field", "cow_farm"],
@@ -40,7 +41,7 @@
       "requiredBuilding": "market",
       "heldItem": "minecraft:air",
       "animationType": "SELL",
-      "stand_type": "sell_cowherd"
+      "stand_type": "sell"
     }
   ]
 }

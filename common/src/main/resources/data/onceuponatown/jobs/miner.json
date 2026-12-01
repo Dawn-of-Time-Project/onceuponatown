@@ -1,12 +1,14 @@
 {
+  "type": "stand",
   "walk_speed": 0.6,
 
-  "work_buildings": ["open_mine", "stone_breach", "mine"],
+  "work_buildings": ["open_mine", "stone_breach", "mine", "iron_mine"],
   "work_stand_type": "mine_spot",
-  "mine_speed": [0.5, 1.5],
+  "work_speed": [0.5, 1.5],
+  "tool": "minecraft:wooden_pickaxe",
 
   "rest_buildings": ["house", "house_2", "house_3"],
   "bedtime": 13000,
   "wakeup_time": 1000,
-  "production_buildings": ["mine", "open_mine", "stone_breach"]
+  "production_buildings": ["mine", "open_mine", "stone_breach", "iron_mine"]
 }

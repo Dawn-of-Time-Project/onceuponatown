@@ -11,7 +11,7 @@ import java.util.List;
 
 /**
  * Unified controller for the "navigate to building -> scan for block -> approach -> perform" pattern.
- * Mirrors NpcSleepController but drives work interactions instead of sleep.
+ * Mirrors NpcSleep but drives work interactions instead of sleep.
  *
  * Usage:
  *   1. Call tick() every NPC tick, passing the eligible building list, walk speed, and a scanner lambda.
@@ -34,7 +34,7 @@ public class BuildingBlockController {
         @Nullable BlockPos scan(ServerLevel level, PlacedBuilding building);
     }
 
-    private enum Phase { IDLE, ENTERING_BUILDING, NAVIGATING, PERFORMING }
+    private enum Phase { IDLE, WALKING, PERFORMING }
 
     private final Npc npc;
 
@@ -42,15 +42,19 @@ public class BuildingBlockController {
     private List<PlacedBuilding> cachedEligible = null;
     private int buildingCursor = 0;
     private @Nullable PlacedBuilding currentBuilding = null;
-    private @Nullable BuildingEntryNav entryNav = null;
-    private @Nullable GoToPosition nav = null;
+    private @Nullable EntryThenTargetNav walk = null;
     private @Nullable BlockPos targetBlockPos = null;
+    // Speed and reach of the last tick call, used when the walk reaches its second leg.
+    private double walkSpeed = 0.6;
+    private double workReach = 2.0;
 
     public BuildingBlockController(Npc npc) {
         this.npc = npc;
     }
 
     public Result tick(ServerLevel level, Town town, List<String> workBuildings, double walkSpeed, double workReach, BlockScanner scanner) {
+        this.walkSpeed = walkSpeed;
+        this.workReach = workReach;
         List<PlacedBuilding> eligible = getEligibleBuildings(town, workBuildings);
         if (eligible.isEmpty()) return Result.NOT_FOUND;
 
@@ -64,32 +68,15 @@ public class BuildingBlockController {
             }
             currentBuilding = building;
             targetBlockPos = scanned;
-            entryNav = new BuildingEntryNav(npc, BuildingEntryNav.resolveEntryPos(level, building), walkSpeed);
-            phase = Phase.ENTERING_BUILDING;
+            beginWalk(level, building);
             return Result.SEARCHING;
         }
 
-        if (phase == Phase.ENTERING_BUILDING) {
-            if (!entryNav.tick()) return Result.SEARCHING;
-            entryNav = null;
-            // Scanner returns building center when the job handles its own per-target navigation.
-            BlockPos center = new BlockPos(
-                (currentBuilding.bb.minX() + currentBuilding.bb.maxX()) / 2,
-                currentBuilding.bb.minY(),
-                (currentBuilding.bb.minZ() + currentBuilding.bb.maxZ()) / 2
-            );
-            if (targetBlockPos.equals(center)) {
-                phase = Phase.PERFORMING;
-                return Result.PERFORMING;
-            }
-            nav = new GoToPosition(npc, targetBlockPos, walkSpeed, workReach);
-            phase = Phase.NAVIGATING;
-            return Result.SEARCHING;
-        }
-
-        if (phase == Phase.NAVIGATING) {
-            if (!nav.tick()) return Result.SEARCHING;
-            nav = null;
+        if (phase == Phase.WALKING) {
+            EntryThenTargetNav.State walkState = walk.tick();
+            if (walkState == EntryThenTargetNav.State.PENDING) return Result.SEARCHING;
+            if (walkState == EntryThenTargetNav.State.BLOCKED) return giveUp(town, workBuildings);
+            walk = null;
             npc.getNavigation().stop();
             phase = Phase.PERFORMING;
             return Result.PERFORMING;
@@ -97,6 +84,28 @@ public class BuildingBlockController {
 
         // Phase.PERFORMING: caller drives interaction logic until it calls advanceCursor or reset.
         return Result.PERFORMING;
+    }
+
+    // Walk to the building entry, then to the target block. The scanner returns the building center when
+    // the job handles its own per-target navigation: there is no second leg then.
+    private void beginWalk(ServerLevel level, PlacedBuilding building) {
+        NavOrder entry = NavOrder.exact(npc, BuildingEntryNav.resolveEntryPos(level, building), walkSpeed, "block_building_entry");
+        walk = new EntryThenTargetNav(entry, () -> {
+            BlockPos center = new BlockPos(
+                (building.bb.minX() + building.bb.maxX()) / 2,
+                building.bb.minY(),
+                (building.bb.minZ() + building.bb.maxZ()) / 2
+            );
+            if (targetBlockPos.equals(center)) return null;
+            return NavOrder.reach(npc, targetBlockPos, walkSpeed, workReach, "block_target");
+        });
+        phase = Phase.WALKING;
+    }
+
+    // The order cannot be fulfilled (already logged): rotate to the next building and report nothing to do here.
+    private Result giveUp(Town town, List<String> workBuildings) {
+        advanceCursor(town, workBuildings);
+        return Result.NOT_FOUND;
     }
 
     // Convenience overload: accepts a WorkConfig instead of raw list + speed + radius.
@@ -117,10 +126,10 @@ public class BuildingBlockController {
 
     /** Resets to IDLE and clears all navigation. Call when interrupted (e.g., sleep trigger). */
     public void reset() {
+        if (walk != null) npc.cancelNavOrder();
         phase = Phase.IDLE;
         currentBuilding = null;
-        entryNav = null;
-        nav = null;
+        walk = null;
         targetBlockPos = null;
         cachedEligible = null;
     }
@@ -131,8 +140,8 @@ public class BuildingBlockController {
         reset();
         this.currentBuilding = building;
         if (targetBlock != null) this.targetBlockPos = targetBlock;
-        this.entryNav = new BuildingEntryNav(npc, BuildingEntryNav.resolveEntryPos(level, building), walkSpeed);
-        this.phase = Phase.ENTERING_BUILDING;
+        this.walkSpeed = walkSpeed;
+        beginWalk(level, building);
     }
 
     // Registers the building without any navigation — goes straight to PERFORMING.

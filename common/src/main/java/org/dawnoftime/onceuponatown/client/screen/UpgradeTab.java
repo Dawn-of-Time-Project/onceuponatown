@@ -1,5 +1,10 @@
 package org.dawnoftime.onceuponatown.client.screen;
 
+import org.dawnoftime.onceuponatown.client.ClientTownGates;
+import org.dawnoftime.onceuponatown.client.gui.LockOverlay;
+import org.dawnoftime.onceuponatown.town.FeatureGates.Feature;
+import org.dawnoftime.onceuponatown.DisplayNames;
+import org.dawnoftime.onceuponatown.client.gui.widgets.DraggableWidget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
@@ -32,7 +37,6 @@ class UpgradeTab {
     private static final int AVAIL_COLS        = 9;
     private static final int CELL              = 18;
     private static final int QUEUE_GRID_X      = 8;
-    private static final int COLOR_SLOT_HOVER  = 0x40FFFFFF;
     private static final int COLOR_SLOT_EMPTY  = 0x20FFFFFF;
 
     private long selectedUpgradeBuildingPos = -1L;
@@ -54,6 +58,8 @@ class UpgradeTab {
         unlockIconBounds.clear();
         unlockIconItemIds.clear();
 
+        g.drawString(ctx.font(), "Unlocks", leftPos + QUEUE_GRID_X, topPos + 96, 0xFFFFFFFF, true);
+
         UpgradeBuildingEntry sel = getSelectedUpgradeEntry(ctx.upgradedBuildings());
         if (sel != null) {
             ClientBuildingDefsRegistry.DefEntry defEntry = ClientBuildingDefsRegistry.get(sel.defId());
@@ -61,7 +67,8 @@ class UpgradeTab {
             boolean atMax = maxLevel > 0 && sel.upgradeLevel() >= maxLevel;
 
             if (defEntry != null && maxLevel > 0) {
-                boolean isTownCenter = "town_center".equals(sel.category());
+                // The town center follows the eras, except in a player controlled village which has none.
+                boolean isTownCenter = "town_center".equals(sel.category()) && !ClientTownGates.isPlayerControlled();
                 boolean eraLocked = !atMax && sel.upgradeLevel() >= ctx.maxUpgradeLevel();
                 boolean pending = isUpgradePending(sel, ctx.constructionQueue());
                 boolean canAfford = !atMax && !pending && !isTownCenter && !eraLocked && canAffordUpgrade(sel, defEntry, ctx.stockSnapshot());
@@ -82,15 +89,18 @@ class UpgradeTab {
                 String btnText = atMax ? "MAX" : (pending ? "Queued" : "Up");
                 if (btnActive) {
                     g.blit(TEXTURE_UPGRADE, btnX, btnY, btnW, btnH, 177f, 27f, btnW, btnH, 256, 256);
-                    if (btnHover) g.fill(btnX, btnY, btnX + btnW, btnY + btnH, 0x30FFFFFF);
+                    if (btnHover && !ClientTownGates.isLocked(Feature.UPGRADE_PANEL)) {
+                        g.fill(btnX, btnY, btnX + btnW, btnY + btnH, DraggableWidget.HOVER_COLOR);
+                    }
                 } else {
                     g.blit(TEXTURE_UPGRADE, btnX, btnY, btnW, btnH, 177f, 38f, btnW, btnH, 256, 256);
                 }
-                g.drawString(ctx.font(), btnText, btnX + (btnW - ctx.font().width(btnText)) / 2, btnY + 1, 0xFFFFFFFF, false);
+                g.drawString(ctx.font(), btnText, btnX + (btnW - ctx.font().width(btnText)) / 2, btnY + 1, 0xFFFFFFFF, true);
             }
         }
 
         renderUpgradeBuildingGrid(g, leftPos, topPos, mx, my, ctx.upgradedBuildings(), ctx.stockSnapshot(), ctx.maxUpgradeLevel(), ctx.font());
+        if (ClientTownGates.isLocked(Feature.UPGRADE_PANEL)) LockOverlay.veil(g, leftPos + 7, topPos + 17, 162, 176);
 
         // Auto-upgrade toggle button (top-right corner, mirrors ghost-slot button in StockTab)
         int autoUpgradeBtnX = leftPos + 155;
@@ -99,20 +109,23 @@ class UpgradeTab {
         if (ctx.autoUpgradeEnabled()) {
             g.fill(autoUpgradeBtnX, autoUpgradeBtnY, autoUpgradeBtnX + 10, autoUpgradeBtnY + 10, 0x66FFFFFF);
         }
+        Component autoLock = ClientTownGates.lock(Feature.AUTO_UPGRADE);
+        if (autoLock != null) LockOverlay.padlock(g, autoUpgradeBtnX, autoUpgradeBtnY, 10, 10);
         boolean autoUpgradeHover = mx >= autoUpgradeBtnX && mx < autoUpgradeBtnX + 10
             && my >= autoUpgradeBtnY && my < autoUpgradeBtnY + 10;
         if (autoUpgradeHover) {
             Component stateLabel = ctx.autoUpgradeEnabled()
                 ? Component.translatable("onceuponatown.ui.auto_upgrade_toggle.tooltip.on").withStyle(ChatFormatting.GREEN)
                 : Component.translatable("onceuponatown.ui.auto_upgrade_toggle.tooltip.off").withStyle(ChatFormatting.GRAY);
-            g.renderComponentTooltip(ctx.font(), List.of(
+            g.renderComponentTooltip(ctx.font(), LockOverlay.withReason(List.of(
                 Component.translatable("onceuponatown.ui.auto_upgrade_toggle.tooltip"),
                 stateLabel
-            ), mx, my);
+            ), autoLock), mx, my);
         }
     }
 
     void renderTooltips(GuiGraphics g, int leftPos, int topPos, int mx, int my, TownHubTabContext ctx) {
+        Component lock = ClientTownGates.lock(Feature.UPGRADE_PANEL);
         for (int i = 0; i < numActiveBars; i++) {
             int labelY = barLabelYs[i];
             if (my >= labelY && my < labelY + 11 && mx >= leftPos + 10 && mx < leftPos + PANEL_W - 8) {
@@ -120,12 +133,12 @@ class UpgradeTab {
                 int sep = full.indexOf(": ");
                 Component tip;
                 if (sep >= 0) {
-                    tip = Component.literal(full.substring(0, sep + 1) + " ").withStyle(s -> s.withColor(0xCCCCCC))
-                          .append(Component.literal(full.substring(sep + 2)).withStyle(s -> s.withColor(0x777777)));
+                    tip = Component.literal(full.substring(0, sep + 1) + " ").withStyle(s -> s.withColor(0xFFFFFF))
+                          .append(Component.literal(full.substring(sep + 2)).withStyle(s -> s.withColor(DraggableWidget.TOOLTIP_GRAY)));
                 } else {
-                    tip = Component.literal(full).withStyle(s -> s.withColor(0xCCCCCC));
+                    tip = Component.literal(full).withStyle(s -> s.withColor(0xFFFFFF));
                 }
-                g.renderTooltip(ctx.font(), tip, mx, my);
+                g.renderComponentTooltip(ctx.font(), LockOverlay.withReason(List.of(tip), lock), mx, my);
                 return;
             }
         }
@@ -136,7 +149,8 @@ class UpgradeTab {
                 try {
                     Item hovItem = BuiltInRegistries.ITEM.get(new ResourceLocation(unlockIconItemIds.get(i)));
                     if (hovItem != Items.AIR) {
-                        g.renderTooltip(ctx.font(), Component.translatable(hovItem.getDescriptionId()), mx, my);
+                        g.renderComponentTooltip(ctx.font(), LockOverlay.withReason(
+                            List.of(Component.translatable(hovItem.getDescriptionId())), lock), mx, my);
                     }
                 } catch (Exception ignored) {}
                 return;
@@ -144,13 +158,18 @@ class UpgradeTab {
         }
 
         List<UpgradeBuildingEntry> list = getUpgradeableBuildings(ctx.upgradedBuildings());
-        if (hoveredUpgradeSlot < 0 || hoveredUpgradeSlot >= list.size()) return;
+        if (hoveredUpgradeSlot < 0 || hoveredUpgradeSlot >= list.size()) {
+            if (lock != null && mx >= leftPos + 7 && mx < leftPos + 169 && my >= topPos + 17 && my < topPos + 193) {
+                g.renderComponentTooltip(ctx.font(), LockOverlay.withReason(List.of(), lock), mx, my);
+            }
+            return;
+        }
         UpgradeBuildingEntry entry = list.get(hoveredUpgradeSlot);
         ClientBuildingDefsRegistry.DefEntry defEntry = ClientBuildingDefsRegistry.get(entry.defId());
         int maxLevel = defEntry != null ? defEntry.upgrades().size() : 0;
 
         List<Component> lines = new ArrayList<>();
-        lines.add(Component.literal(TownHubTypes.formatId(entry.defId())));
+        lines.add(DisplayNames.building(entry.defId()));
 
         if (defEntry != null && maxLevel > 0 && entry.upgradeLevel() < maxLevel) {
             List<ClientBuildingDefsRegistry.CostEntry> costs = defEntry.upgrades().get(entry.upgradeLevel()).upgradeCost();
@@ -162,10 +181,14 @@ class UpgradeTab {
                 lines.add(Component.literal(have + "/" + ce.amount() + " " + TownHubTypes.formatId(itemName))
                     .withStyle(s -> s.withColor(ok ? 0x55FF55 : 0xFF5555)));
             }
+            if (entry.upgradeLevel() >= ctx.maxUpgradeLevel()) {
+                lines.add(Component.translatable("onceuponatown.ui.upgrade.max_level_era")
+                    .withStyle(s -> s.withColor(DraggableWidget.TOOLTIP_GRAY)));
+            }
         } else if (maxLevel > 0 && entry.upgradeLevel() >= maxLevel) {
             lines.add(Component.literal("Fully upgraded").withStyle(s -> s.withColor(0xFFFFDD44)));
         }
-        g.renderComponentTooltip(ctx.font(), lines, mx, my);
+        g.renderComponentTooltip(ctx.font(), LockOverlay.withReason(lines, lock), mx, my);
     }
 
     boolean handleClick(double mX, double mY, int button, int leftPos, int topPos, TownHubTabContext ctx) {
@@ -176,9 +199,13 @@ class UpgradeTab {
         int autoUpgradeBtnY = topPos + 5;
         if (mX >= autoUpgradeBtnX && mX < autoUpgradeBtnX + 10
                 && mY >= autoUpgradeBtnY && mY < autoUpgradeBtnY + 10) {
-            NetworkHelper.sendToggleAutoUpgradePacket.accept(ctx.anchorPos());
+            if (!ClientTownGates.isLocked(Feature.AUTO_UPGRADE)) {
+                NetworkHelper.sendToggleAutoUpgradePacket.accept(ctx.anchorPos());
+            }
             return true;
         }
+
+        if (ClientTownGates.isLocked(Feature.UPGRADE_PANEL)) return true;
 
         UpgradeBuildingEntry sel = getSelectedUpgradeEntry(ctx.upgradedBuildings());
         if (sel != null) {
@@ -189,7 +216,7 @@ class UpgradeTab {
                 if (mX >= btnX && mX < btnX + 46 && mY >= btnY && mY < btnY + 11) {
                     if (!isUpgradePending(sel, ctx.constructionQueue())
                             && canAffordUpgrade(sel, defEntry, ctx.stockSnapshot())
-                            && !"town_center".equals(sel.category())
+                            && (!"town_center".equals(sel.category()) || ClientTownGates.isPlayerControlled())
                             && sel.upgradeLevel() < ctx.maxUpgradeLevel()) {
                         NetworkHelper.sendUpgradeBuildingPacket.accept(ctx.anchorPos(), sel.worldPosLong());
                     }
@@ -277,10 +304,10 @@ class UpgradeTab {
         int currentLevel = sel.upgradeLevel();
         int maxLevel = defEntry.upgrades().size();
 
-        String buildingName = TownHubTypes.formatId(sel.defId());
+        String buildingName = DisplayNames.building(sel.defId()).getString();
         String levelText = "Level " + currentLevel + "/" + maxLevel;
-        g.drawString(font, buildingName, barX, gaugeY, 0xFFFFFFFF, false);
-        g.drawString(font, levelText, barX + barW + 8 - font.width(levelText), gaugeY, 0xFFAAAAAA, false);
+        g.drawString(font, buildingName, barX, gaugeY, 0xFFFFFFFF, true);
+        g.drawString(font, levelText, barX + barW + 8 - font.width(levelText), gaugeY, 0xFFFFFFFF, true);
         gaugeY += font.lineHeight + 3;
 
         float totalCadence = 0f, curCadence = 0f, ghostCadence = 0f;
@@ -458,10 +485,7 @@ class UpgradeTab {
         if (unlocks.isEmpty()) return;
 
         int rowX = leftPos + QUEUE_GRID_X;
-        int labelY = topPos + 99;
-        int rowY = labelY + font.lineHeight;
-
-        g.drawString(font, "Unlocks", rowX, labelY, 0x404040, false);
+        int rowY = topPos + 108;
 
         BuildingEntry catalogEntry = null;
         for (BuildingEntry e : buildingCatalog) {
@@ -518,8 +542,8 @@ class UpgradeTab {
                         String lvl = "+" + entry.upgradeLevel();
                         g.pose().pushPose();
                         g.pose().translate(0, 0, 300);
-                        int lvlColor = atMax ? 0xFF888844 : 0xFFFFFF55;
-                        g.drawString(font, lvl, sx + CELL - 2 - font.width(lvl) - 1, sy + CELL - 10, lvlColor, true);
+                        g.pose().scale(0.5f, 0.5f, 1.0f);
+                        g.drawString(font, lvl, (sx + CELL - 3) * 2 - font.width(lvl), (sy + CELL - 8) * 2, 0xFFFFFF, true);
                         g.pose().popPose();
                     }
                 } else {
@@ -527,7 +551,9 @@ class UpgradeTab {
                 }
 
                 if (mx >= sx && mx < sx + CELL && my >= sy && my < sy + CELL) {
-                    g.fill(sx, sy, sx + CELL, sy + CELL, COLOR_SLOT_HOVER);
+                    if (!ClientTownGates.isLocked(Feature.UPGRADE_PANEL)) {
+                        g.fill(sx, sy, sx + CELL, sy + CELL, DraggableWidget.HOVER_COLOR);
+                    }
                     hoveredUpgradeSlot = idx;
                 }
             }
@@ -537,47 +563,8 @@ class UpgradeTab {
         if (totalRows > AVAIL_ROWS) {
             String scrollText = (upgradeGridScrollOffset + 1) + "/" + (totalRows - AVAIL_ROWS + 1);
             g.drawString(font, scrollText, leftPos + PANEL_W - 4 - font.width(scrollText),
-                topPos + 201, 0xFFAAAAAA, false);
+                topPos + 201, 0xFFFFFFFF, true);
         }
-    }
-
-    // Renders a row of 16x16 icons representing discrete slots.
-    // filled=texture icon, ghost=green silhouette preview, rest=black silhouette.
-    private static void renderIconSlotRow(GuiGraphics g, int x, int y,
-                                          int total, int filled, int ghost,
-                                          int ghostColor, boolean isPerson) {
-        int step = 16; // 16px icon, natural gap from texture transparency
-        for (int i = 0; i < total; i++) {
-            int ix = x + i * step;
-            if (i < filled) {
-                RenderSystem.enableBlend();
-                RenderSystem.defaultBlendFunc();
-                if (isPerson) {
-                    g.blit(ICONS_TEXTURE, ix, y, 16, 16, 48f, 0f, 16, 16, 128, 128);
-                } else {
-                    // Sheep head: 8x8 source at (52, 20), rendered native 8x8 centered in the 16x16 slot.
-                    g.blit(ICONS_TEXTURE, ix + 4, y + 4, 8, 8, 52f, 20f, 8, 8, 128, 128);
-                }
-                RenderSystem.disableBlend();
-            } else if (i < filled + ghost) {
-                if (isPerson) drawPersonSilhouette(g, ix, y, ghostColor);
-                else          drawAnimalSilhouette(g, ix, y, ghostColor);
-            } else {
-                if (isPerson) drawPersonSilhouette(g, ix, y, 0xFF111111);
-                else          drawAnimalSilhouette(g, ix, y, 0xFF111111);
-            }
-        }
-    }
-
-    // 16x16 NPC head silhouette: pixel-perfect match of icons.png (48,0).
-    private static void drawPersonSilhouette(GuiGraphics g, int x, int y, int color) {
-        g.fill(x + 4, y + 3,  x + 12, y + 12, color); // main head block (8x9)
-        g.fill(x + 7, y + 12, x + 9,  y + 13, color); // chin detail (2px)
-    }
-
-    // 16x16 animal head silhouette: pixel-perfect match of icons.png (48,16).
-    private static void drawAnimalSilhouette(GuiGraphics g, int x, int y, int color) {
-        g.fill(x + 4, y + 4, x + 12, y + 12, color); // main head block (8x8)
     }
 
     private static void renderStatBar(GuiGraphics g, int x, int y, int w, int h,

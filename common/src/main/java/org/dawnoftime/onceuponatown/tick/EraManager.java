@@ -24,7 +24,6 @@ public class EraManager {
         if (!town.isAutonomyEnabled()) {
             if (gameTime % 200 != 0) return;
             BlockPos anchorPos = BlockPos.of(anchorKey);
-            tickPlayerEraCheck(town, level, anchorPos);
             if (town.isAutoUpgradeEnabled()) {
                 tickUpgradeSlot(town, level, anchorPos, gameTime);
             }
@@ -125,20 +124,6 @@ public class EraManager {
         }
     }
 
-    // Checks era transition prerequisites for player-controlled villages (no autonomous sequence required).
-    private static void tickPlayerEraCheck(Town town, ServerLevel level, BlockPos anchorPos) {
-        String orientation = town.getCurrentOrientation();
-        List<EraTransitionDef> available = EraTransitionDataHandler.getAvailableTransitions(
-            town.getCurrentEra(), orientation, town.getCultureNamespace());
-        if (available.isEmpty()) return;
-        for (EraTransitionDef t : available) {
-            if (town.meetsEraTransitionPrereqs(t)) {
-                advance(town, t.id, level, anchorPos);
-                return;
-            }
-        }
-    }
-
     // Returns the active auto-build sequence for the town's current autonomy state.
     private static List<EraTransitionDef.AutoBuildEntry> getActiveAutoBuildSequence(Town town) {
         String chosenId = town.getAutonomyChosenTransitionId();
@@ -157,8 +142,7 @@ public class EraManager {
     private static boolean meetsStructuralPrereqs(Town town, String defId) {
         BuildingDef def = BuildingDataHandler.get(defId).orElse(null);
         if (def == null) return false;
-        boolean gated = EraTransitionDataHandler.getAllGatedBuildingIds(town.getCultureNamespace()).contains(defId);
-        if (gated && !town.getUnlockedBuildingIds().contains(defId)) return false;
+        if (!town.isBuildingUnlocked(defId)) return false;
         if (!town.meetsPrerequisites(def)) return false;
         if (town.getCurrentWeight() + def.weight > town.getCurrentMaxWeight()) return false;
         return true;
@@ -247,7 +231,7 @@ public class EraManager {
     // Slot U: keeps up to one locked upgrade entry per builder in the queue at a time.
     // Mirrors the planned->promote->real pattern used by slots R and S.
     private static void tickUpgradeSlot(Town town, ServerLevel level, BlockPos anchorPos, long gameTime) {
-        int builderCount = Math.max(1, town.getTargetNpcCount("builder"));
+        int builderCount = Math.max(1, town.getTargetNpcCount(town.getBuilderJobId()));
 
         // Case 1: promote the oldest planned entry if stock is now available.
         // Does not return early so injection below can still fill remaining builder slots.
@@ -260,7 +244,7 @@ public class EraManager {
         }
 
         // Case 2: already at or above builder capacity -- nothing more to inject.
-        int totalActive = town.countRealAutonomousUpgradeEntries() + town.countPlannedAutonomousUpgradeEntries();
+        int totalActive = town.countLockedUpgradeBuildings();
         if (totalActive >= builderCount) return;
 
         // Case 3: below capacity -- inject one entry for a different eligible building.
@@ -306,6 +290,7 @@ public class EraManager {
             int cap = Math.min(maxUpgradeLevel, maxLevel);
             if (b.getUpgradeLevel() >= cap) continue;
             if (town.isUnderUpgrade(b.worldPos)) continue;
+            if (town.isDemolitionQueued(b.worldPos)) continue;
             boolean hasLockedEntry = town.getConstructionQueue().stream()
                 .anyMatch(e -> e instanceof QueueEntry.Upgrade u && u.locked() && u.buildingWorldPos().equals(b.worldPos));
             if (hasLockedEntry) continue;

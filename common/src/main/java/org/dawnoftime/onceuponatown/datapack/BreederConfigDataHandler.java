@@ -4,13 +4,13 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import org.dawnoftime.onceuponatown.entity.ai.ActivityDef;
 import org.dawnoftime.onceuponatown.entity.ai.shared.HerderConfig;
 import org.dawnoftime.onceuponatown.entity.ai.shared.SleepConfig;
+import org.dawnoftime.onceuponatown.entity.ai.shared.TradeSettings;
 import org.dawnoftime.onceuponatown.entity.ai.shared.WorkConfig;
 
 import java.util.HashMap;
@@ -31,7 +31,7 @@ public class BreederConfigDataHandler {
         public final Item breedingFoodItem;
         public final List<String> workBuildings;
         public final List<ActivityDef> secondaryActivities;
-        public final List<String> productionBuildings;
+        public final TradeSettings trade;
         public final int bedtime;
         public final int wakeupTime;
         public final List<String> restBuildings;
@@ -41,7 +41,7 @@ public class BreederConfigDataHandler {
                       float shearSpeedMin, float shearSpeedMax,
                       boolean canShear, EntityType<?> entityType, Item breedingFoodItem,
                       List<String> workBuildings, List<ActivityDef> secondaryActivities,
-                      List<String> productionBuildings, int bedtime, int wakeupTime, List<String> restBuildings) {
+                      TradeSettings trade, int bedtime, int wakeupTime, List<String> restBuildings) {
             this.walkSpeed = walkSpeed;
             this.workReach = workReach;
             this.breedSpeedMin = breedSpeedMin;
@@ -53,7 +53,7 @@ public class BreederConfigDataHandler {
             this.breedingFoodItem = breedingFoodItem;
             this.workBuildings = workBuildings;
             this.secondaryActivities = secondaryActivities;
-            this.productionBuildings = productionBuildings;
+            this.trade = trade;
             this.bedtime = bedtime;
             this.wakeupTime = wakeupTime;
             this.restBuildings = restBuildings;
@@ -72,14 +72,13 @@ public class BreederConfigDataHandler {
 
     public static Config get(String jobId) { return configs.get(jobId); }
 
-    public static void reload(MinecraftServer server, String jobId) {
-        JobConfigParser.reload(server, "jobs/" + jobId + ".json", jobId,
-            BreederConfigDataHandler::parseConfig,
-            c -> configs.put(jobId, c)
-        );
+    public static void clear() { configs.clear(); }
+
+    public static void load(String jobId, JsonObject json) {
+        configs.put(jobId, parseConfig(jobId, json));
     }
 
-    private static Config parseConfig(JsonObject json) {
+    private static Config parseConfig(String jobId, JsonObject json) {
         String animalTypeId = json.get("animal_type").getAsString();
         EntityType<?> entityType = BuiltInRegistries.ENTITY_TYPE
             .getOptional(new ResourceLocation(animalTypeId))
@@ -114,12 +113,12 @@ public class BreederConfigDataHandler {
             canShear,
             entityType,
             breedingFood,
-            JobConfigParser.parseStringList(json, "work_buildings"),
-            JobConfigParser.parseSecondaryActivities(json),
-            JobConfigParser.parseStringList(json, "production_buildings"),
+            JobConfigParser.parseIdList(jobId, json, "work_buildings"),
+            JobConfigParser.parseSecondaryActivities(jobId, json),
+            JobConfigParser.parseTrade(jobId, json),
             JobConfigParser.optInt(json, "bedtime", -1),
             JobConfigParser.optInt(json, "wakeup_time", -1),
-            JobConfigParser.parseStringList(json, "rest_buildings")
+            JobConfigParser.parseIdList(jobId, json, "rest_buildings")
         );
     }
 }

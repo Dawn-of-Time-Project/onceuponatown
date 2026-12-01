@@ -5,9 +5,8 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
 import org.dawnoftime.onceuponatown.Ouat;
+import org.dawnoftime.onceuponatown.PlayerItems;
 import org.dawnoftime.onceuponatown.blockentity.TownAnchorBlockEntity;
 import org.dawnoftime.onceuponatown.screen.TownHubMenu;
 import org.dawnoftime.onceuponatown.town.LevelTowns;
@@ -51,7 +50,7 @@ public record C2SContributeQuestPacket(BlockPos anchorPos, String questId) {
             // Validate player has all required items before taking anything
             for (Quest.Condition cond : quest.conditions) {
                 if ("DELIVERY".equals(cond.type) && cond.item != null) {
-                    if (countInInventory(player, cond.item) < cond.required) return;
+                    if (PlayerItems.count(player, cond.item) < cond.required) return;
                 }
             }
 
@@ -59,16 +58,7 @@ public record C2SContributeQuestPacket(BlockPos anchorPos, String questId) {
             boolean stockUpdated = false;
             for (Quest.Condition cond : quest.conditions) {
                 if (!"DELIVERY".equals(cond.type) || cond.item == null) continue;
-                int toRemove = cond.required;
-                for (int i = 0; i < player.getInventory().getContainerSize() && toRemove > 0; i++) {
-                    ItemStack s = player.getInventory().getItem(i);
-                    if (!s.isEmpty() && s.getItem() == cond.item) {
-                        int r = Math.min(toRemove, s.getCount());
-                        s.shrink(r);
-                        toRemove -= r;
-                        if (s.isEmpty()) player.getInventory().setItem(i, ItemStack.EMPTY);
-                    }
-                }
+                PlayerItems.take(player, cond.item, cond.required);
                 if (cond.sendToStock) {
                     town.tryAddToStockUnchecked(cond.item, cond.required);
                     stockUpdated = true;
@@ -78,10 +68,7 @@ public record C2SContributeQuestPacket(BlockPos anchorPos, String questId) {
             // Give all rewards
             for (Quest.Reward reward : quest.rewards) {
                 if ("PLAYER".equals(reward.type) && reward.item != null) {
-                    ItemStack rewardStack = new ItemStack(reward.item, reward.amount);
-                    if (!player.getInventory().add(rewardStack)) {
-                        player.drop(rewardStack, false);
-                    }
+                    PlayerItems.give(player, reward.item, reward.amount);
                 } else if ("XP".equals(reward.type)) {
                     player.giveExperiencePoints(reward.amount);
                 }
@@ -96,15 +83,6 @@ public record C2SContributeQuestPacket(BlockPos anchorPos, String questId) {
             LevelTowns.get(level).markDirty();
             NetworkHelper.pushQuestUpdateToWatchers(level, town, packet.anchorPos());
             if (stockUpdated) NetworkHelper.pushStockToWatchers(level, town, packet.anchorPos());
-        }
-
-        private static int countInInventory(ServerPlayer player, Item item) {
-            int count = 0;
-            for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
-                ItemStack s = player.getInventory().getItem(i);
-                if (!s.isEmpty() && s.getItem() == item) count += s.getCount();
-            }
-            return count;
         }
     }
 }

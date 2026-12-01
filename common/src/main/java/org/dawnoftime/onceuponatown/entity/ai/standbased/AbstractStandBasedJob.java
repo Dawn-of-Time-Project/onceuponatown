@@ -5,22 +5,21 @@ import org.dawnoftime.onceuponatown.entity.Npc;
 import org.dawnoftime.onceuponatown.entity.ai.AbstractNpcJob;
 import org.dawnoftime.onceuponatown.entity.ai.ActivityDef;
 import org.dawnoftime.onceuponatown.entity.ai.shared.BuildingEntryNav;
-import org.dawnoftime.onceuponatown.entity.ai.shared.GoToPosition;
+import org.dawnoftime.onceuponatown.entity.ai.shared.EntryThenTargetNav;
+import org.dawnoftime.onceuponatown.entity.ai.shared.NavOrder;
+import org.dawnoftime.onceuponatown.entity.ai.shared.SleepConfig;
 import org.dawnoftime.onceuponatown.entity.ai.shared.StandJobConfig;
-import org.dawnoftime.onceuponatown.tick.StandJobController;
-import org.dawnoftime.onceuponatown.town.PlacedBuilding;
+import org.dawnoftime.onceuponatown.entity.ai.work.WorkOrder;
 import org.dawnoftime.onceuponatown.town.StandSlot;
 import org.dawnoftime.onceuponatown.town.Town;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.List;
+
 public abstract class AbstractStandBasedJob extends AbstractNpcJob {
 
-    private static final double STAND_ARRIVAL_RADIUS = 1.5;
-
     protected @Nullable StandSlot heldSlot = null;
-    protected @Nullable PlacedBuilding heldBuilding = null;
-    private @Nullable BuildingEntryNav entryNav = null;
-    private @Nullable GoToPosition standNav = null;
+    private @Nullable EntryThenTargetNav nav = null;
     private boolean atWork = false;
 
     protected AbstractStandBasedJob(Npc npc) { super(npc); }
@@ -35,37 +34,19 @@ public abstract class AbstractStandBasedJob extends AbstractNpcJob {
 
     protected boolean retainStandDuringEat() { return false; }
 
-    protected boolean releaseStandOnResync() { return true; }
-
     @Override
-    public long getAssignedBuildingId() {
-        return heldBuilding != null ? heldBuilding.worldPos.asLong() : -1L;
+    public List<ActivityDef> getSecondaryActivities() {
+        StandJobConfig cfg = resolveConfig();
+        return cfg != null ? cfg.getSecondaryActivities() : List.of();
     }
 
     @Override
-    protected void dispatchFromController(ServerLevel level, Town town) {
-        StandJobController.dispatchForNpc(this, town, level);
-    }
-
-    public final void receiveMainAssignment(PlacedBuilding building, StandSlot slot, ServerLevel level, Town town) {
-        if (baseState == NpcBaseState.SECONDARY) activityController.cancel(npc);
-        this.heldSlot = slot;
-        this.heldBuilding = building;
-        onControllerAssignMain(building, level, town);
-        baseState = NpcBaseState.MAIN;
-    }
-
-    @Override
-    protected void onControllerAssignSecondary(ActivityDef def, PlacedBuilding building, ServerLevel level, Town town) {
-        activityController.startWith(town, npc, def, building);
-    }
-
-    @Override
-    protected void onControllerAssignMain(PlacedBuilding building, ServerLevel level, Town town) {
+    protected void startOrder(WorkOrder order, ServerLevel level, Town town) {
+        this.heldSlot = ((WorkOrder.Stand) order).slot();
         StandJobConfig cfg = resolveConfig();
         double speed = cfg != null ? cfg.getWalkSpeed() : 0.6;
-        entryNav = new BuildingEntryNav(npc, BuildingEntryNav.resolveEntryPos(level, building), speed);
-        standNav = null;
+        NavOrder entry = NavOrder.exact(npc, BuildingEntryNav.resolveEntryPos(level, order.building()), speed, "stand_building_entry");
+        nav = new EntryThenTargetNav(entry, () -> NavOrder.exact(npc, heldSlot.position, speed, "stand_slot"));
         atWork = false;
     }
 
@@ -76,95 +57,66 @@ public abstract class AbstractStandBasedJob extends AbstractNpcJob {
             if (town != null) town.releaseStand(npc.getUUID());
         }
         heldSlot = null;
-        heldBuilding = null;
+        assignedBuilding = null;
         atWork = false;
-        entryNav = null;
-        standNav = null;
+        nav = null;
         super.onRemoved();
     }
 
     @Override
-    public void tick() {
-        if (!(npc.level() instanceof ServerLevel level)) return;
-        StandJobConfig cfg = resolveConfig();
-        if (cfg == null) return;
-        Town town = findTown(level, npc);
-        if (town == null) return;
-
-        tickSharedPreamble(level, town, cfg);
-
-        switch (baseState) {
-            case SLEEPING  -> tickSleepingBase(level, town, cfg);
-            case EATING    -> tickEatingBase(level, town);
-            case SECONDARY -> tickSecondaryBase(level, town, cfg);
-            case WANDER    -> maybeWander();
-            case MAIN      -> tickMain(level, town, cfg);
-        }
-    }
+    protected SleepConfig tickConfig() { return resolveConfig(); }
 
     @Override
     protected void onEnterSleep() {
         if (heldSlot == null) return;
         ServerLevel level = npc.level() instanceof ServerLevel sl ? sl : null;
-        Town town = level != null ? findTown(level, npc) : null;
-        releaseAndDispatch(level, town);
+        releaseStand(level != null ? findTown(level, npc) : null);
     }
 
     @Override
     protected void onEnterEating(Town town) {
         if (!retainStandDuringEat()) {
-            ServerLevel level = npc.level() instanceof ServerLevel sl ? sl : null;
-            releaseAndDispatch(level, town);
+            releaseStand(town);
         } else {
-            entryNav = null;
-            standNav = null;
+            nav = null;
         }
-    }
-
-    @Override
-    protected void onResync(@Nullable Town town) {
-        if (releaseStandOnResync()) {
-            ServerLevel level = npc.level() instanceof ServerLevel sl ? sl : null;
-            releaseAndDispatch(level, town);
-        } else {
-            entryNav = null;
-            standNav = null;
-        }
-        atWork = false;
     }
 
     @Override
     protected void onResetWork() {
         atWork = false;
-        entryNav = null;
-        standNav = null;
+        nav = null;
     }
 
-    private void tickMain(ServerLevel level, Town town, StandJobConfig cfg) {
+    @Override
+    protected void tickMain(ServerLevel level, Town town, SleepConfig sleepCfg) {
+        StandJobConfig cfg = (StandJobConfig) sleepCfg;
         if (heldSlot == null) { releaseAndDispatch(level, town); return; }
-        if (entryNav != null) {
-            if (!entryNav.tick()) return;
-            entryNav = null;
-            standNav = new GoToPosition(npc, heldSlot.position, cfg.getWalkSpeed(), STAND_ARRIVAL_RADIUS);
-        }
-        if (standNav != null) {
-            if (!standNav.tick()) return;
-            standNav = null;
+        if (nav != null) {
+            EntryThenTargetNav.State s = nav.tick();
+            if (s == EntryThenTargetNav.State.PENDING) return;
+            // The order cannot be fulfilled: free the slot and ask the controller for a new assignment.
+            if (s == EntryThenTargetNav.State.BLOCKED) { releaseAndDispatch(level, town); return; }
+            nav = null;
             atWork = true;
             onArrivalAtStand();
         }
         if (atWork) tickAtWork(town, cfg);
     }
 
-    protected final void releaseAndDispatch(ServerLevel level, @Nullable Town town) {
+    // Sleep and meal are system orders: the stand is freed, the villager comes back in WANDER afterwards.
+    private void releaseStand(@Nullable Town town) {
         if (heldSlot != null && town != null) town.releaseStand(npc.getUUID());
         heldSlot = null;
-        heldBuilding = null;
+        assignedBuilding = null;
         atWork = false;
-        entryNav = null;
-        standNav = null;
+        nav = null;
+    }
+
+    protected final void releaseAndDispatch(ServerLevel level, @Nullable Town town) {
+        releaseStand(town);
         if (level != null && town != null) {
-            StandJobController.dispatchForNpc(this, town, level);
+            dispatchFromController(level, town);
         } else {
             enterWander();
         }

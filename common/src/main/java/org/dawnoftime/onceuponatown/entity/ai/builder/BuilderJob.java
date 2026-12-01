@@ -6,9 +6,9 @@ import org.dawnoftime.onceuponatown.datapack.BuilderConfigDataHandler;
 import org.dawnoftime.onceuponatown.entity.Npc;
 import org.dawnoftime.onceuponatown.entity.ai.AbstractNpcJob;
 import org.dawnoftime.onceuponatown.entity.ai.ActivityDef;
-import org.dawnoftime.onceuponatown.entity.ai.shared.GoToPosition;
+import org.dawnoftime.onceuponatown.entity.ai.shared.SleepConfig;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
-import org.dawnoftime.onceuponatown.tick.BuilderJobController;
+import org.dawnoftime.onceuponatown.tick.BuildWorkManager;
 import org.dawnoftime.onceuponatown.town.ActiveBuildState;
 import org.dawnoftime.onceuponatown.town.LevelTowns;
 import org.dawnoftime.onceuponatown.town.PlacedBuilding;
@@ -16,31 +16,42 @@ import org.dawnoftime.onceuponatown.town.QueueEntry;
 import org.dawnoftime.onceuponatown.town.Town;
 import org.dawnoftime.onceuponatown.town.TownLogEntry;
 import org.dawnoftime.onceuponatown.town.TownLogEntry.TownLogType;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.List;
 
 public class BuilderJob extends AbstractNpcJob {
-
-    private static final Logger LOGGER = LoggerFactory.getLogger(BuilderJob.class);
 
     private BuildTask activeBuild = null;
     private QueueEntry activeQueueEntry = null;
 
-    public BuilderJob(Npc npc) {
+    private final String jobId;
+
+    public BuilderJob(Npc npc, String jobId) {
         super(npc);
+        this.jobId = jobId;
     }
 
     @Override
-    public String getJobId() { return "builder"; }
+    public String getJobId() { return jobId; }
 
     @Override
-    protected void dispatchFromController(ServerLevel level, Town town) {
-        BuilderJobController.dispatchForNpc(this, town, level);
+    public List<ActivityDef> getSecondaryActivities() {
+        return BuilderConfigDataHandler.get(jobId).secondaryActivities;
     }
 
-    @Override
-    protected void onControllerAssignSecondary(ActivityDef def, PlacedBuilding building, ServerLevel level, Town town) {
-        activityController.startWith(town, npc, def, building);
+    // Main work of the builder comes from the construction queue, not from a building with work.
+    public boolean tryAssignFromQueue(ServerLevel level, Town town) {
+        BlockPos anchorPos = npc.getTownAnchorPos();
+        long gameTime = level.getGameTime();
+
+        if (baseState != NpcBaseState.SECONDARY) {
+            // Resume any saved active build state before attempting new assignment.
+            BuildWorkManager.tryResume(town, level, anchorPos, gameTime);
+            // Resume may have assigned work to this builder, or it is still busy.
+            if (!isAvailableForAssignment()) return true;
+        }
+        return BuildWorkManager.tryAssignOne(town, level, npc, this, anchorPos, gameTime);
     }
 
     public void receiveAssignment(BuildTask goal, QueueEntry entry) {
@@ -52,80 +63,40 @@ public class BuilderJob extends AbstractNpcJob {
         baseState = NpcBaseState.MAIN;
     }
 
-    @Override
-    protected void onResync(@org.jetbrains.annotations.Nullable Town town) {
-        if (activeBuild != null) {
-            LOGGER.warn("[OUAT-FREEZE] Builder {} RESYNC to SLEEPING with activeBuild active (entry={}), activeBuild NOT cleared",
-                npc.getUUID(), activeQueueEntry != null ? activeQueueEntry.getClass().getSimpleName() : "null");
-        }
-    }
-
-    @Override
-    protected void onEnterSleep() {
-        if (activeBuild != null && npc.level() instanceof ServerLevel sl) {
-            BlockPos lockPos = null;
-            if (activeQueueEntry instanceof QueueEntry.Upgrade u) lockPos = u.buildingWorldPos();
-            else if (activeQueueEntry instanceof QueueEntry.Repair r) lockPos = r.buildingWorldPos();
-            if (lockPos != null) {
-                Town t = findTown(sl, npc);
-                if (t != null) {
-                    t.removeUnderUpgrade(lockPos);
-                    LevelTowns.get(sl).markDirty();
-                }
-            }
-        }
-    }
-
+    // The worksite lock is derived from Town.activeBuilds, which stays set while the builder sleeps or eats,
+    // so resetting the in-memory goal here never frees the building for another builder.
     @Override
     protected void onResetWork() {
+        if (activeBuild != null) activeBuild.cancel();
         activeBuild = null;
         activeQueueEntry = null;
     }
 
     @Override
-    protected GoToPosition buildMealNavigation(Town town, double walkSpeed, double arrivalRadius) {
+    protected BlockPos mealDestinationOverride(Town town) {
         if (activeBuild != null) {
-            int mySlot = town.getNpcSlot("builder", npc.getUUID());
+            int mySlot = town.getNpcSlot(jobId, npc.getUUID());
             ActiveBuildState saved = mySlot >= 0 ? town.getActiveBuild(mySlot) : null;
             if (saved != null && !BlockPos.ZERO.equals(saved.entryConnectorPos())) {
-                return new GoToPosition(npc, saved.entryConnectorPos().above(), walkSpeed, MEAL_ARRIVAL_RADIUS);
+                return saved.entryConnectorPos().above();
             }
         }
         return null;
     }
 
     @Override
-    public void tick() {
-        if (!(npc.level() instanceof ServerLevel level)) return;
-        BuilderConfigDataHandler.Config cfg = BuilderConfigDataHandler.get();
-        if (cfg == null) return;
+    protected SleepConfig tickConfig() { return BuilderConfigDataHandler.get(jobId); }
 
-        Town town = findTown(level, npc);
-        tickSharedPreamble(level, town, cfg);
-        if (town == null) return;
-
-        npc.setSuppressLookAtPlayer(baseState == NpcBaseState.SECONDARY || baseState == NpcBaseState.MAIN);
-
-        switch (baseState) {
-            case SLEEPING  -> tickSleepingBase(level, town, cfg);
-            case EATING    -> tickEatingBase(level, town);
-            case SECONDARY -> tickSecondaryBase(level, town, cfg);
-            case MAIN      -> tickMain(level, town);
-            case WANDER    -> maybeWander();
-        }
-    }
-
-    public void onRemoved() {
-        if (!(npc.level() instanceof ServerLevel sl)) return;
-        if (!(activeQueueEntry instanceof QueueEntry.Upgrade u)) return;
-        Town town = findTown(sl, npc);
-        if (town == null) return;
-        town.removeUnderUpgrade(u.buildingWorldPos());
-        LevelTowns.get(sl).markDirty();
-    }
-
-    private void tickMain(ServerLevel level, Town town) {
+    @Override
+    protected void tickMain(ServerLevel level, Town town, SleepConfig cfg) {
         if (activeBuild == null) { enterWander(); return; }
+        // A demolition removed from the queue before the builder reached the site.
+        if (activeQueueEntry instanceof QueueEntry.Demolish && town.findQueueIndex(activeQueueEntry.entryId()) < 0) {
+            onResetWork();
+            enterWander();
+            dispatchFromController(level, town);
+            return;
+        }
         if (activeBuild.tick()) {
             BlockPos completedPos = activeBuild.getFinalPlacementPos();
             boolean failed = activeBuild.isFailed();
@@ -133,14 +104,14 @@ public class BuilderJob extends AbstractNpcJob {
             activeQueueEntry = null;
             activeBuild = null;
 
-            int mySlot = town.getNpcSlot("builder", npc.getUUID());
+            int mySlot = town.getNpcSlot(jobId, npc.getUUID());
             if (mySlot >= 0) town.clearActiveBuild(mySlot);
 
             if (!failed && completedEntry != null) {
                 String placedDefId = completedEntry instanceof QueueEntry.NewBuild nb ? nb.defId() : null;
-                TownLogType doneType = completedEntry instanceof QueueEntry.Upgrade ? TownLogType.UPGRADE_DONE : TownLogType.BUILD_DONE;
-                String doneDefId = completedEntry instanceof QueueEntry.NewBuild nb2 ? nb2.defId()
-                    : completedEntry instanceof QueueEntry.Upgrade u2 ? u2.defId() : "";
+                TownLogType doneType = completedEntry instanceof QueueEntry.Upgrade ? TownLogType.UPGRADE_DONE
+                    : completedEntry instanceof QueueEntry.Demolish ? TownLogType.DEMOLITION_DONE : TownLogType.BUILD_DONE;
+                String doneDefId = completedEntry instanceof QueueEntry.Repair ? "" : completedEntry.defId();
                 town.consumeQueueEntry(completedEntry);
                 if (placedDefId != null) town.onBuildingPlaced(placedDefId);
                 TownLogEntry doneLog = new TownLogEntry(doneType, doneDefId, level.getGameTime());
@@ -150,7 +121,6 @@ public class BuilderJob extends AbstractNpcJob {
             }
 
             town.removeUnderConstruction(completedPos);
-            town.removeUnderUpgrade(completedPos);
             BlockPos anchor = npc.getTownAnchorPos();
             NetworkHelper.pushBuildingListToWatchers(level, town, anchor);
             NetworkHelper.pushStockToWatchers(level, town, anchor);
@@ -162,7 +132,11 @@ public class BuilderJob extends AbstractNpcJob {
                 });
             }
 
-            // Synchronous re-dispatch instead of dirty-flag + wander.
+            // A finished construction may give work to the other idle villagers.
+            town.markWorkChanged();
+
+            // The builder is free before it says so: only a free builder gets its next work.
+            enterWander();
             dispatchFromController(level, town);
         }
     }

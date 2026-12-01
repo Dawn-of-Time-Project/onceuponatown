@@ -30,10 +30,10 @@ public class PlacedBuilding {
     // Rotation applied when this building was placed. NONE for saves that predate this field.
     public final Rotation rotation;
     // World positions of obstacle blocks recorded at placement time for SITE_CLEARANCE quest verification.
-    // Populated only for terrain-matched buildings with obstacle_blocks defined. Empty otherwise.
+    // Populated only for builder-built terrain-matched buildings with obstacle_blocks defined. Empty otherwise.
     public final List<BlockPos> obstaclePositions;
     // Road-facing connection point used when the NPC originally built this building.
-    // Always set for NPC-built buildings; null for worldgen starters (ChunkGeneratorMixin).
+    // Always set for NPC-built buildings; null for buildings generated with the village.
     public final @Nullable BlockPos entryPos;
     // World-space barrier positions extracted at build/upgrade/repair time. Not persisted.
     private List<BlockPos> barrierPositions = List.of();
@@ -46,6 +46,13 @@ public class PlacedBuilding {
     // Default true: safe on first load, updated each dawn by FoodManager.
     private boolean herdFed = true;
     private final Map<Item, Integer> stock = new HashMap<>();
+    // Fractional production not yet turned into whole items, per item. Persisted so no progress is lost on reload.
+    private final Map<Item, Double> productionProgress = new HashMap<>();
+    // Ticks accumulated toward the next transformation cycle. Persisted.
+    private int transformProgressTicks = 0;
+
+    // Connectors the arrival of this building closed. They come back when it is demolished.
+    public final List<ConnectionPoint> closedConnections = new ArrayList<>();
 
     public PlacedBuilding(String defId, BlockPos worldPos, BoundingBox bb, Rotation rotation,
                           List<BlockPos> obstaclePositions, @Nullable BlockPos entryPos) {
@@ -65,6 +72,29 @@ public class PlacedBuilding {
         return true;
     }
 
+    // Adds fractional production for an item and returns the whole items now due. The remainder is kept for next time.
+    public int addProductionProgress(Item item, double amount) {
+        double total = productionProgress.getOrDefault(item, 0.0) + amount;
+        int whole = (int) Math.floor(total + 1.0E-6);
+        double rest = Math.max(0.0, total - whole);
+        if (rest > 0.0) productionProgress.put(item, rest);
+        else productionProgress.remove(item);
+        return whole;
+    }
+
+    // Drops stored fractional progress for an item (used when the stock is full so no burst happens afterwards).
+    public void resetProductionProgress(Item item) {
+        productionProgress.remove(item);
+    }
+
+    // Adds elapsed ticks toward the next transformation cycle and returns how many cycles are now due.
+    public int addTransformProgress(int ticks, int everyTicks) {
+        transformProgressTicks += ticks;
+        int cycles = transformProgressTicks / everyTicks;
+        transformProgressTicks -= cycles * everyTicks;
+        return cycles;
+    }
+
     // Called by TownInventory.removeStock() - drains up to requested amount
     public int drain(Item item, int requested) {
         int available = stock.getOrDefault(item, 0);
@@ -80,6 +110,13 @@ public class PlacedBuilding {
 
     public int getStock(Item item) { return stock.getOrDefault(item, 0); }
     public String getDefId() { return defId; }
+
+    // Empties the building and returns what it held.
+    public Map<Item, Integer> takeStock() {
+        Map<Item, Integer> taken = new HashMap<>(stock);
+        stock.clear();
+        return taken;
+    }
 
     public double getInstanceProductionMultiplier() { return instanceProductionMultiplier; }
     public void setInstanceProductionMultiplier(double value) { this.instanceProductionMultiplier = value; }
@@ -175,6 +212,14 @@ public class PlacedBuilding {
             stockTag.putInt(key, qty);
         });
         tag.put("Stock", stockTag);
+        if (!productionProgress.isEmpty()) {
+            CompoundTag progressTag = new CompoundTag();
+            productionProgress.forEach((item, value) ->
+                progressTag.putDouble(BuiltInRegistries.ITEM.getKey(item).toString(), value));
+            tag.put("ProductionProgress", progressTag);
+        }
+        if (transformProgressTicks != 0)
+            tag.putInt("TransformProgress", transformProgressTicks);
         if (bb != null) {
             CompoundTag bbTag = new CompoundTag();
             bbTag.putInt("MinX", bb.minX());
@@ -220,6 +265,9 @@ public class PlacedBuilding {
             }
             tag.put("Stands", standsTag);
         }
+        ListTag closedTag = new ListTag();
+        closedConnections.forEach(c -> closedTag.add(c.toNbt()));
+        tag.put("ClosedConnections", closedTag);
         return tag;
     }
 
@@ -253,6 +301,14 @@ public class PlacedBuilding {
             Item item = BuiltInRegistries.ITEM.get(new ResourceLocation(key));
             b.stock.put(item, stockTag.getInt(key));
         }
+        if (tag.contains("ProductionProgress")) {
+            CompoundTag progressTag = tag.getCompound("ProductionProgress");
+            for (String key : progressTag.getAllKeys()) {
+                Item item = BuiltInRegistries.ITEM.get(new ResourceLocation(key));
+                b.productionProgress.put(item, progressTag.getDouble(key));
+            }
+        }
+        b.transformProgressTicks = tag.getInt("TransformProgress");
         if (tag.contains("Stands")) {
             ListTag standsTag = tag.getList("Stands", 10);
             for (int i = 0; i < standsTag.size(); i++) {
@@ -267,6 +323,8 @@ public class PlacedBuilding {
                 b.stands.add(new StandSlot(standPos, type, occupant, toolItem, assocPos));
             }
         }
+        tag.getList("ClosedConnections", 10)
+            .forEach(t -> b.closedConnections.add(ConnectionPoint.fromNbt((CompoundTag) t)));
         return b;
     }
 }

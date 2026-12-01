@@ -5,8 +5,8 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.ItemStack;
 import org.dawnoftime.onceuponatown.Ouat;
+import org.dawnoftime.onceuponatown.PlayerItems;
 import org.dawnoftime.onceuponatown.blockentity.TownAnchorBlockEntity;
 import org.dawnoftime.onceuponatown.datapack.BuildingDataHandler;
 import org.dawnoftime.onceuponatown.town.ItemCost;
@@ -49,8 +49,7 @@ public record C2SRemoveQueuedBuildingPacket(BlockPos anchorPos, int slotIndex) {
             if (removed) {
                 // Refund player-funded costs back to player inventory
                 for (ItemCost cost : playerRefund) {
-                    ItemStack refund = new ItemStack(cost.item(), cost.amount());
-                    if (!player.getInventory().add(refund)) player.drop(refund, false);
+                    PlayerItems.give(player, cost.item(), cost.amount());
                 }
                 LevelTowns.get(level).markDirty();
                 NetworkHelper.sendBuildingListPacket.accept(player, town.getBuildingListData(packet.anchorPos()));

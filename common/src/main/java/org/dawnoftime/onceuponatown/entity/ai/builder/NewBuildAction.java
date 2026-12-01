@@ -21,6 +21,7 @@ import org.dawnoftime.onceuponatown.town.PlacedBuilding;
 import org.dawnoftime.onceuponatown.building.terrain.TerrainCarver;
 import org.dawnoftime.onceuponatown.datapack.BuilderConfigDataHandler;
 import org.dawnoftime.onceuponatown.entity.Npc;
+import org.dawnoftime.onceuponatown.town.BuildProgress;
 import org.dawnoftime.onceuponatown.town.BuildingDef;
 import org.dawnoftime.onceuponatown.town.ConnectionPoint;
 import org.dawnoftime.onceuponatown.town.ItemCost;
@@ -46,9 +47,9 @@ public class NewBuildAction implements BuilderAction {
     private final BlockPos entryConnectorWorldPos;
     private final List<ItemCost> constructionCost;
     private final Town town;
+    private final BuildProgress progress;
     private boolean failed = false;
-    // Set true for server-restart resumes to skip terrain re-carving and the reading animation.
-    boolean skipTerrainPrep = false;
+    // Set true on resume to skip the reading animation.
     boolean skipInitialReading = false;
     // Populated by executeInstant for terrain-matched placements; forwarded to PlacedBuilding.
     private List<BlockPos> obstaclePositions = List.of();
@@ -58,7 +59,7 @@ public class NewBuildAction implements BuilderAction {
     public NewBuildAction(BuildingDef def, ConnectionPoint usedConnection,
                           BlockPos finalPlacementPos, Rotation rotation,
                           BlockPos entryConnectorWorldPos, List<ItemCost> constructionCost,
-                          Town town) {
+                          Town town, BuildProgress progress) {
         this.def = def;
         this.usedConnection = usedConnection;
         this.finalPlacementPos = finalPlacementPos;
@@ -66,10 +67,14 @@ public class NewBuildAction implements BuilderAction {
         this.entryConnectorWorldPos = entryConnectorWorldPos;
         this.constructionCost = constructionCost;
         this.town = town;
+        this.progress = progress;
     }
 
     @Override
     public BlockPos getTargetPos() { return entryConnectorWorldPos.above(); }
+
+    @Override
+    public String getDefId() { return def.id; }
 
     @Override
     public BlockPos getOrigin() { return finalPlacementPos; }
@@ -88,7 +93,7 @@ public class NewBuildAction implements BuilderAction {
     @Override
     public void onArrived(Npc npc) {
         if (!def.terrainMatching && !skipInitialReading) {
-            BuilderConfigDataHandler.Config cfg = BuilderConfigDataHandler.get();
+            BuilderConfigDataHandler.Config cfg = BuilderConfigDataHandler.get(npc.getJobId());
             float pause = cfg.planReadPauseMin + npc.getRandom().nextFloat() * (cfg.planReadPauseMax - cfg.planReadPauseMin);
             npc.startReading(Math.max(1, (int)(pause * 20)));
         }
@@ -103,36 +108,39 @@ public class NewBuildAction implements BuilderAction {
             return List.of();
         }
         StructureTemplate template = templateOpt.get();
+        boolean resumed = progress.isPrepared();
 
         if (def.terrainMatching) {
-            if (skipTerrainPrep) {
-                // Resume: recompute Y-adjusted positions and filter blocks already placed.
-                List<SchematicBlock> full = TerrainMatchedPlacer.prepareTerrainMatchedBlocks(
-                    level, finalPlacementPos, def.nbt, rotation, def.obstacleBlocks, null);
-                List<SchematicBlock> remaining = full.stream()
-                    .filter(b -> !level.getBlockState(finalPlacementPos.offset(b.localPos())).equals(b.state()))
-                    .toList();
-                return buildStepList(remaining, template);
+            // Column offsets are read from the untouched terrain once, then reused by every resume.
+            if (!resumed) {
+                progress.setColumnOffsets(TerrainMatchedPlacer.computeColumnOffsets(
+                    level, finalPlacementPos, def.nbt, rotation));
+                markPrepared(level);
             }
             List<BlockPos> collected = new ArrayList<>();
-            List<SchematicBlock> result = TerrainMatchedPlacer.prepareTerrainMatchedBlocks(
-                level, finalPlacementPos, def.nbt, rotation, def.obstacleBlocks, collected);
+            List<SchematicBlock> blocks = TerrainMatchedPlacer.prepareTerrainMatchedBlocks(
+                level, finalPlacementPos, def.nbt, rotation, progress.getColumnOffsets(),
+                def.obstacleBlocks, collected);
             obstaclePositions = collected;
-            return buildStepList(result, template);
+            if (resumed) {
+                blocks = blocks.stream()
+                    .filter(b -> !level.getBlockState(finalPlacementPos.offset(b.localPos())).equals(b.state()))
+                    .toList();
+            }
+            return buildStepList(blocks, template);
         }
 
         // Determine the jigsaw's local Y so the surface/underground split is always correct.
         // For legacy buildings the jigsaw is at localY=0; for mines it sits higher (e.g. localY=7).
         int jigsawLocalY = TerrainCarver.readJigsawFloorY(template);
 
-        // Read full block list and marker positions. Only markers at or above the jigsaw layer are
-        // relevant for stand discovery; underground barriers mark corridors, not entity positions.
+        // Read full block list and marker positions. Surface and underground markers are both used
+        // for stand discovery.
         SchematicReader.SchematicReadResult readResult = SchematicReader.readSortedBlocks(template, rotation);
         pendingMarkerPositions = readResult.markerPositions().stream()
-            .filter(p -> p.getY() >= jigsawLocalY)
             .map(finalPlacementPos::offset).toList();
 
-        if (skipTerrainPrep) {
+        if (resumed) {
             // Resume: underground blocks were placed at initial build time; only remaining surface blocks needed.
             List<SchematicBlock> surfaceRemaining = SchematicPlacer
                 .computeRemainingBlocks(level, finalPlacementPos, def.nbt, rotation).stream()
@@ -144,6 +152,7 @@ public class NewBuildAction implements BuilderAction {
         TerrainCarver.prePlace(level, finalPlacementPos, template, rotation, jigsawLocalY);
         TerrainCarver.postPlace(level, finalPlacementPos, template, rotation, def.undergroundFoundation, jigsawLocalY);
         TerrainCarver.placeUnderground(level, finalPlacementPos, template, rotation, def.undergroundFoundation, jigsawLocalY);
+        markPrepared(level);
 
         List<SchematicBlock> surfaceBlocks = readResult.blocks().stream()
             .filter(b -> b.localPos().getY() >= jigsawLocalY)
@@ -174,11 +183,18 @@ public class NewBuildAction implements BuilderAction {
         List<PlacementStep> result = new ArrayList<>(normal.size() + deferred.size() + entities.size());
         result.addAll(normal);
         result.addAll(deferred);
-        for (SchematicEntity se : entities) {
-            result.add(new EntityStep(se.worldPos(), se.nbt()));
-        }
+        entities.stream().skip(progress.getSpawnedEntities())
+            .forEach(se -> result.add(new EntityStep(se.worldPos(), se.nbt())));
         return result;
     }
+
+    private void markPrepared(ServerLevel level) {
+        progress.markPrepared();
+        LevelTowns.get(level).markDirty();
+    }
+
+    @Override
+    public void onEntitySpawned() { progress.addSpawnedEntity(); }
 
     @Override
     public void onComplete(ServerLevel level, Npc npc) {
@@ -211,6 +227,11 @@ public class NewBuildAction implements BuilderAction {
 
     @Override
     public boolean isFailed() { return failed; }
+
+    @Override
+    public Optional<BoundingBox> getWorkBounds(ServerLevel level) {
+        return SchematicBounds.computeBoundingBox(level, finalPlacementPos, def.nbt, rotation);
+    }
 
     @Override
     public void saveTo(CompoundTag tag) {

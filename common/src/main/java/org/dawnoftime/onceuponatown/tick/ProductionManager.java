@@ -26,26 +26,22 @@ public class ProductionManager {
 
     // Minimum ticks between stock UI pushes per town to avoid flooding during production bursts.
     private static final int UI_PUSH_COOLDOWN = 60;
+    // Ticks between two calls of tick(), must match the once-per-second call in TickScheduler.
+    private static final int CALL_INTERVAL_TICKS = 20;
     private static final Map<Long, Long> lastUiPushTick = new HashMap<>();
 
     public static boolean tick(Town town, ServerLevel level, long gameTime, long anchorKey) {
         TownInventory inv = town.getTownInventory();
         boolean changed = false;
 
-        int currentActiveResidents = town.getActiveResidents();
-        double rawBonus = 0.0;
         int townStockBonus = 0;
         // Town-wide stock bonus: extra capacity stacks added to every productive building (granary mechanic).
         for (PlacedBuilding b : town.getBuildings()) {
             BuildingDef bDef = BuildingDataHandler.get(b.getDefId()).orElse(null);
             if (bDef == null) continue;
-            double resolved = b.resolvedProductionBonus(bDef);
-            if (resolved != 0.0 && (bDef.requiredResidents <= 0 || currentActiveResidents >= bDef.requiredResidents)) {
-                rawBonus += resolved;
-            }
             townStockBonus += b.resolvedStockBonus(bDef);
         }
-        double bonusMultiplier = 1.0 + rawBonus;
+        double bonusMultiplier = town.getProductionMultiplier();
 
         // Track which item types have already received the town stock bonus — applied once per item, not per building.
         Set<Item> bonusItemsConsumed = new HashSet<>();
@@ -54,28 +50,30 @@ public class ProductionManager {
             if (def == null) continue;
             BuildingDef.ResolvedBuildingStats stats = def.resolveAtLevel(building.getUpgradeLevel());
             // Herd buildings that were not fed produce nothing; transformations are never blocked.
-            if (stats.resolvedHerd() > 0 && !building.isHerdFed()) {
-                if (def.isTransformer() && def.transformEveryTicks > 0 && gameTime % def.transformEveryTicks == 0) {
-                    changed |= tickTransformer(building, def, inv);
+            boolean herdBlocked = stats.resolvedHerd() > 0 && !building.isHerdFed();
+            if (!herdBlocked) {
+                for (ProductionEntry entry : stats.production()) {
+                    if (entry.everyTicks() <= 0) continue;
+                    // Items produced during this call: amount per cycle x bonuses, spread over the cycle length.
+                    double totalMultiplier = bonusMultiplier * building.getInstanceProductionMultiplier();
+                    double itemsThisCall = stats.producedOver(entry, CALL_INTERVAL_TICKS, totalMultiplier);
+                    int bonusSlots = bonusItemsConsumed.add(entry.item()) ? townStockBonus : 0;
+                    int resolvedCapacity = entry.capacity() + bonusSlots * entry.slotSize();
+                    // Full stock: no progress is kept, so production does not burst once space frees up.
+                    if (building.getStock(entry.item()) >= resolvedCapacity) {
+                        building.resetProductionProgress(entry.item());
+                        continue;
+                    }
+                    int whole = building.addProductionProgress(entry.item(), itemsThisCall);
+                    if (whole > 0 && building.produce(entry.item(), whole, resolvedCapacity)) changed = true;
                 }
-                continue;
-            }
-            for (ProductionEntry entry : stats.production()) {
-                if (entry.everyTicks() <= 0) continue;
-                int effectiveTicks = stats.totalCadenceMultiplier() > 0
-                    ? (int) Math.max(1, Math.round(entry.everyTicks() / (1.0 + stats.totalCadenceMultiplier())))
-                    : entry.everyTicks();
-                if (gameTime % effectiveTicks != 0) continue;
-                double totalMultiplier = bonusMultiplier * building.getInstanceProductionMultiplier();
-                int boostedAmount = (int) Math.round(entry.amount() * totalMultiplier);
-                int bonusSlots = bonusItemsConsumed.add(entry.item()) ? townStockBonus : 0;
-                int resolvedCapacity = entry.capacity() + bonusSlots * entry.slotSize();
-                if (building.produce(entry.item(), boostedAmount, resolvedCapacity)) changed = true;
             }
 
-            if (def.isTransformer() && def.transformEveryTicks > 0
-                    && gameTime % def.transformEveryTicks == 0) {
-                changed |= tickTransformer(building, def, inv);
+            if (def.isTransformer() && def.transformEveryTicks > 0) {
+                int cycles = building.addTransformProgress(CALL_INTERVAL_TICKS, def.transformEveryTicks);
+                for (int i = 0; i < cycles; i++) {
+                    changed |= tickTransformer(building, def, inv);
+                }
             }
         }
 

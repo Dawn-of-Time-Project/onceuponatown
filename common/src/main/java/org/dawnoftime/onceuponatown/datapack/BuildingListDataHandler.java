@@ -1,5 +1,6 @@
 package org.dawnoftime.onceuponatown.datapack;
 
+import org.dawnoftime.onceuponatown.Ids;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
@@ -33,7 +34,7 @@ public class BuildingListDataHandler {
                     if (json.has("order")) {
                         List<String> order = new ArrayList<>();
                         for (var el : json.getAsJsonArray("order")) {
-                            order.add(el.getAsString());
+                            order.add(Ids.of(namespace, el.getAsString()));
                         }
                         byNamespace.put(namespace, Collections.unmodifiableList(order));
                     }
@@ -48,20 +49,10 @@ public class BuildingListDataHandler {
         return ORDER_BY_NAMESPACE.getOrDefault(namespace, Collections.emptyList());
     }
 
-    // Returns the display index for a defId within the given namespace's list.
-    // Falls back to the unscoped search across all lists if not found in the namespace list.
+    // Returns the display index of a building in the list of its culture.
     // Unlisted buildings return Integer.MAX_VALUE so they sort after all listed ones.
     public static int getIndex(String namespace, String defId) {
-        List<String> order = ORDER_BY_NAMESPACE.get(namespace);
-        if (order != null) {
-            int idx = order.indexOf(defId);
-            if (idx >= 0) return idx;
-        }
-        // Fallback: check other namespaces (handles calls without a known namespace).
-        for (List<String> fallbackOrder : ORDER_BY_NAMESPACE.values()) {
-            int idx = fallbackOrder.indexOf(defId);
-            if (idx >= 0) return idx;
-        }
-        return Integer.MAX_VALUE;
+        int index = getOrder(namespace).indexOf(defId);
+        return index >= 0 ? index : Integer.MAX_VALUE;
     }
 }

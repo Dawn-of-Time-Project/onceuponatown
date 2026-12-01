@@ -1,5 +1,8 @@
 package org.dawnoftime.onceuponatown.client.screen;
 
+import org.dawnoftime.onceuponatown.client.ClientTownGates;
+import org.dawnoftime.onceuponatown.client.gui.LockOverlay;
+import org.dawnoftime.onceuponatown.client.gui.widgets.DraggableWidget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.BufferUploader;
@@ -141,15 +144,7 @@ class StockTab {
                     stack.getOrCreateTag().put("ContractEntries", contractEntriesTag);
                 }
                 if (medalDataTag != null && "onceuponatown:recognition_medal".equals(itemId)) {
-                    net.minecraft.nbt.CompoundTag medalTag = stack.getOrCreateTag();
-                    medalTag.putString("CultureNamespace", medalDataTag.getString("CultureNamespace"));
-                    medalTag.putString("MainOrientation", medalDataTag.getString("MainOrientation"));
-                    medalTag.putString("MainOrientationLabel", medalDataTag.getString("MainOrientationLabel"));
-                    medalTag.putString("CurrentOrientation", medalDataTag.getString("CurrentOrientation"));
-                    medalTag.putString("CurrentOrientationLabel", medalDataTag.getString("CurrentOrientationLabel"));
-                    medalTag.putString("StarterBuildingId", medalDataTag.getString("StarterBuildingId"));
-                    medalTag.put("EraUnlockedIds", medalDataTag.getList("EraUnlockedIds", Tag.TAG_STRING).copy());
-                    medalTag.put("SignatureIds", medalDataTag.getList("SignatureIds", Tag.TAG_STRING).copy());
+                    stack.getOrCreateTag().merge(medalDataTag);
                 }
                 allStockItems.add(stack);
                 remaining -= stackSize;
@@ -247,10 +242,10 @@ class StockTab {
                 if (!isGhost(allStockItems.get(srcIndex))) continue;
                 float sx = leftPos + 8 + (slot % TownHubMenu.COLS) * 18;
                 float sy = topPos + 18 + (slot / TownHubMenu.COLS) * 18;
-                buf.vertex(mat, sx,      sy + 16, 300).color(0x8B, 0x8B, 0x8B, 0xBF).endVertex();
-                buf.vertex(mat, sx + 16, sy + 16, 300).color(0x8B, 0x8B, 0x8B, 0xBF).endVertex();
-                buf.vertex(mat, sx + 16, sy,      300).color(0x8B, 0x8B, 0x8B, 0xBF).endVertex();
-                buf.vertex(mat, sx,      sy,      300).color(0x8B, 0x8B, 0x8B, 0xBF).endVertex();
+                buf.vertex(mat, sx,      sy + 16, 300).color(0xAE, 0x91, 0x6F, 0xBF).endVertex();
+                buf.vertex(mat, sx + 16, sy + 16, 300).color(0xAE, 0x91, 0x6F, 0xBF).endVertex();
+                buf.vertex(mat, sx + 16, sy,      300).color(0xAE, 0x91, 0x6F, 0xBF).endVertex();
+                buf.vertex(mat, sx,      sy,      300).color(0xAE, 0x91, 0x6F, 0xBF).endVertex();
             }
             BufferUploader.drawWithShader(buf.end());
             RenderSystem.disableBlend();
@@ -268,7 +263,7 @@ class StockTab {
         int arrowV = buyMode ? 21 : 1;
         g.blit(TEXTURE, toggleX, toggleY, 177, arrowV, 18, 18);
         boolean arrowHover = mx >= toggleX && mx < toggleX + 18 && my >= toggleY && my < toggleY + 18;
-        if (arrowHover) g.fill(toggleX, toggleY, toggleX + 18, toggleY + 18, 0x30FFFFFF);
+        if (arrowHover) g.fill(toggleX, toggleY, toggleX + 18, toggleY + 18, DraggableWidget.HOVER_COLOR);
 
         // Scroll zone
         int scrollZoneX = leftPos + 151;
@@ -282,7 +277,7 @@ class StockTab {
             boolean hover = mx >= sliderScreenX && mx < sliderScreenX + 16
                          && my >= sliderScreenY && my < sliderScreenY + 15;
             if (hover || isDraggingSlider) g.fill(sliderScreenX, sliderScreenY,
-                sliderScreenX + 16, sliderScreenY + 15, 0x30FFFFFF);
+                sliderScreenX + 16, sliderScreenY + 15, DraggableWidget.HOVER_COLOR);
         }
 
         if (buyMode) {
@@ -338,14 +333,13 @@ class StockTab {
         }
 
         boolean toggleBtnHover = mx >= confirmX && mx < confirmX + 18 && my >= confirmY && my < confirmY + 18;
-        g.fill(confirmX, confirmY, confirmX + 18, confirmY + 18, toggleBtnHover ? 0xFF555555 : 0xFF333333);
-        String modeLabel = buyMode ? "BUY" : "SELL";
-        float labelScale = 0.75f;
-        g.pose().pushPose();
-        g.pose().translate(confirmX + 9, confirmY + 9, 0);
-        g.pose().scale(labelScale, labelScale, 1.0f);
-        g.drawCenteredString(ctx.font(), modeLabel, 0, -4, 0xFFFFFFFF);
-        g.pose().popPose();
+        g.blit(TEXTURE, confirmX, confirmY, 198, arrowV, 18, 18);
+        if (toggleBtnHover) g.fill(confirmX, confirmY, confirmX + 18, confirmY + 18, DraggableWidget.HOVER_COLOR);
+
+        int openSlots = ClientTownGates.openTradeSlots();
+        if (openSlots < TownHubMenu.DEPOSIT_SLOTS) {
+            LockOverlay.veil(g, blueX - 1 + openSlots * 18, blueY - 1, (TownHubMenu.DEPOSIT_SLOTS - openSlots) * 18, 18);
+        }
 
         // Ghost slots toggle button
         int ghostBtnX = leftPos + 155;
@@ -411,21 +405,21 @@ class StockTab {
         int slashX = iconX1 + 16 + 2;
         int iconX2 = slashX + 5;
 
-        g.drawString(font, itemName, panX + 4, panY + 4, 0xFFFFFFFF, false);
+        g.drawString(font, itemName, panX + 4, panY + 4, 0xFFFFFFFF, true);
 
         int row1Y = panY + 4 + nameRowH;
-        g.drawString(font, labelBuy, labelX, row1Y + 5, 0xFFAAAAAA, false);
+        g.drawString(font, labelBuy, labelX, row1Y + 5, 0xFFFFFFFF, true);
         g.renderFakeItem(new ItemStack(item, qty), iconX1, row1Y);
         g.renderItemDecorations(font, new ItemStack(item, qty), iconX1, row1Y);
-        g.drawString(font, "/", slashX, row1Y + 5, 0xFFAAAAAA, false);
+        g.drawString(font, "/", slashX, row1Y + 5, 0xFFFFFFFF, true);
         g.renderFakeItem(new ItemStack(Items.EMERALD, buy), iconX2, row1Y);
         g.renderItemDecorations(font, new ItemStack(Items.EMERALD, buy), iconX2, row1Y);
 
         int row2Y = row1Y + rowH;
-        g.drawString(font, labelSell, labelX, row2Y + 5, 0xFFAAAAAA, false);
+        g.drawString(font, labelSell, labelX, row2Y + 5, 0xFFFFFFFF, true);
         g.renderFakeItem(new ItemStack(item, qty), iconX1, row2Y);
         g.renderItemDecorations(font, new ItemStack(item, qty), iconX1, row2Y);
-        g.drawString(font, "/", slashX, row2Y + 5, 0xFFAAAAAA, false);
+        g.drawString(font, "/", slashX, row2Y + 5, 0xFFFFFFFF, true);
         g.renderFakeItem(new ItemStack(Items.EMERALD, sell), iconX2, row2Y);
         g.renderItemDecorations(font, new ItemStack(Items.EMERALD, sell), iconX2, row2Y);
         return true;
@@ -503,7 +497,8 @@ class StockTab {
                     buyRequest.clear();
                     buyMode = false;
                 } else {
-                    returnDepositToPlayer(menu);
+                    Minecraft.getInstance().gameMode.handleInventoryButtonClick(
+                        menu.containerId, TownHubMenu.RETURN_DEPOSIT_BUTTON);
                     buyMode = true;
                     buyRequest.clear();
                 }
@@ -544,7 +539,7 @@ class StockTab {
                         if (button == 0 && Screen.hasShiftDown()) add = (inStock / qty) * qty;
                         else                                       add = qty;
                         int slotsUsedByOthers = expandBuySlots().size() - (int)Math.ceil((double)current / 64);
-                        int maxSlots = Math.max(0, TownHubMenu.DEPOSIT_SLOTS - slotsUsedByOthers);
+                        int maxSlots = Math.max(0, ClientTownGates.openTradeSlots() - slotsUsedByOthers);
                         int maxCount = (Math.min(inStock, maxSlots * 64) / qty) * qty;
                         int newCount = Math.min(current + add, maxCount);
                         if (newCount > 0) buyRequest.put(stack.getItem(), newCount);
@@ -591,8 +586,12 @@ class StockTab {
         NetworkHelper.sendRequestStockPacket.accept(anchorPos);
     }
 
-    void onTabLeave(TownHubMenu menu) {
-        returnDepositToPlayer(menu);
+    // Index of the closed exchange slot under the mouse, -1 when there is none
+    int hoveredLockedTradeSlot(int mx, int my, int leftPos, int topPos) {
+        int x1 = leftPos + 7;
+        if (mx < x1 || my < topPos + 89 || my >= topPos + 107) return -1;
+        int slot = (mx - x1) / 18;
+        return slot >= ClientTownGates.openTradeSlots() && slot < TownHubMenu.DEPOSIT_SLOTS ? slot : -1;
     }
 
     private List<Map.Entry<Item, Integer>> expandBuySlots() {
@@ -606,19 +605,6 @@ class StockTab {
             }
         }
         return result;
-    }
-
-    private void returnDepositToPlayer(TownHubMenu menu) {
-        var mc = Minecraft.getInstance();
-        if (mc.player == null) return;
-        var deposit = menu.getDepositContainer();
-        for (int i = 0; i < deposit.getContainerSize(); i++) {
-            ItemStack stack = deposit.getItem(i);
-            if (!stack.isEmpty()) {
-                mc.player.addItem(stack.copy());
-                deposit.setItem(i, ItemStack.EMPTY);
-            }
-        }
     }
 
     private static boolean isHoveringSlot(Slot slot, double mx, double my, int leftPos, int topPos) {

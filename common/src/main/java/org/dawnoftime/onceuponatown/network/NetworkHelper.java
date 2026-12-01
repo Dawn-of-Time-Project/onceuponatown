@@ -5,6 +5,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import org.dawnoftime.onceuponatown.progress.PlayerProgress;
 import org.dawnoftime.onceuponatown.screen.TownHubMenu;
 import org.dawnoftime.onceuponatown.town.Town;
 import org.dawnoftime.onceuponatown.town.TownLogEntry;
@@ -30,10 +31,12 @@ public class NetworkHelper {
     // C2S delegates (set by each platform client-side init)
     public static Consumer<BlockPos>            sendToggleChatBroadcastPacket  = pos              -> {};
     public static Consumer<BlockPos>            sendToggleAutoUpgradePacket    = pos              -> {};
+    public static Consumer<BlockPos>            sendCycleBuildPriorityPacket   = pos              -> {};
     public static BiConsumer<BlockPos, String>  sendQueueBuildingPacket        = (pos, defId)     -> {};
     public static BiConsumer<BlockPos, Integer> sendRemoveQueuedBuildingPacket = (pos, index)     -> {};
     public static BiConsumer<BlockPos, Long>    sendUpgradeBuildingPacket      = (pos, worldPos)  -> {};
     public static BiConsumer<BlockPos, Long>    sendRepairBuildingPacket       = (pos, worldPos)  -> {};
+    public static BiConsumer<BlockPos, Long>    sendDemolishBuildingPacket     = (pos, worldPos)  -> {};
     public static BiConsumer<BlockPos, String>  sendSelectEraPathPacket        = (pos, pathId)    -> {};
     public static Consumer<BlockPos>            sendDepositPacket              = pos              -> {};
     public static Consumer<BlockPos>            sendCancelContractPacket       = pos              -> {};
@@ -53,8 +56,17 @@ public class NetworkHelper {
         pushToWatchers(level, town, anchorPos, t -> t.getStockUpdateData(anchorPos), sendStockUpdatePacket);
     }
 
+    // Each watcher gets its own copy: the packet carries the progression of that player
     public static void pushBuildingListToWatchers(ServerLevel level, Town town, BlockPos anchorPos) {
-        pushToWatchers(level, town, anchorPos, t -> t.getBuildingListData(anchorPos), sendBuildingListPacket);
+        if (anchorPos == null) return;
+        List<ServerPlayer> watchers = getWatchers(level, anchorPos);
+        if (watchers.isEmpty()) return;
+        CompoundTag data = town.getBuildingListData(anchorPos);
+        for (ServerPlayer watcher : watchers) {
+            CompoundTag own = data.copy();
+            PlayerProgress.recordVisit(watcher, town, own);
+            sendBuildingListPacket.accept(watcher, own);
+        }
     }
 
     public static void pushQuestUpdateToWatchers(ServerLevel level, Town town, BlockPos anchorPos) {

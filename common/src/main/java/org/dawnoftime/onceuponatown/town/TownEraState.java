@@ -23,7 +23,7 @@ public class TownEraState {
     // Root orientation (agricultural/pastoral/industrial). Set once at world gen and never changed
     // when a fork transition fires, so the original root is always recoverable.
     private String mainOrientation = "";
-    // Cached namespace of the datapack that owns this village's culture. Derived once at world gen
+    // Namespace of the datapack that owns this village's culture. Set when the town is founded
     // and persisted so the village remains isolated even if the datapack is temporarily removed.
     private String cultureNamespace = "";
     private final Set<String> unlockedBuildingIds = new HashSet<>();
@@ -32,6 +32,8 @@ public class TownEraState {
     private int currentMaxUpgradeLevel = 2;
     private boolean autonomyEnabled = true;
     private boolean autoUpgradeEnabled = true;
+    // Builder assignment preference: 0 = free, 1 = constructions first, 2 = upgrades first.
+    private int buildPriority = 0;
     private String autonomyChosenTransitionId = "";
 
     // -- Simple getters / setters --
@@ -44,6 +46,7 @@ public class TownEraState {
     public void setCurrentOrientation(String v)             { this.currentOrientation = v; }
     public String getMainOrientation()                      { return mainOrientation; }
     public String getCultureNamespace()                      { return cultureNamespace; }
+    public void setCultureNamespace(String v)                { this.cultureNamespace = v; }
     public Set<String> getUnlockedBuildingIds()             { return Collections.unmodifiableSet(unlockedBuildingIds); }
     public void addUnlockedBuildingIds(Collection<String> ids) { unlockedBuildingIds.addAll(ids); }
     public int getActiveResidents()                         { return activeResidents; }
@@ -57,6 +60,8 @@ public class TownEraState {
     public void setAutonomyEnabled(boolean v)               { this.autonomyEnabled = v; }
     public boolean isAutoUpgradeEnabled()                   { return autoUpgradeEnabled; }
     public void setAutoUpgradeEnabled(boolean v)            { this.autoUpgradeEnabled = v; }
+    public int getBuildPriority()                           { return buildPriority; }
+    public void setBuildPriority(int v)                     { this.buildPriority = Math.floorMod(v, 3); }
     public String getAutonomyChosenTransitionId()           { return autonomyChosenTransitionId; }
     public void setAutonomyChosenTransitionId(String v)     { this.autonomyChosenTransitionId = v; }
 
@@ -70,10 +75,6 @@ public class TownEraState {
         if (def == null) return;
         if (def.initialMaxWeight > 0) currentMaxWeight = def.initialMaxWeight;
         currentMaxUpgradeLevel = def.initialMaxUpgradeLevel;
-        // Derive and cache the datapack namespace that owns this culture.
-        cultureNamespace = BuildingDataHandler.get(def.starterBuildingId)
-            .map(b -> b.namespace)
-            .orElse("");
         // Set once; never overwritten when a fork transition fires.
         if (mainOrientation.isEmpty()) mainOrientation = currentOrientation;
     }
@@ -106,6 +107,7 @@ public class TownEraState {
         tag.putInt("CurrentMaxUpgradeLevel", currentMaxUpgradeLevel);
         tag.putBoolean("AutonomyEnabled", autonomyEnabled);
         tag.putBoolean("AutoUpgradeEnabled", autoUpgradeEnabled);
+        tag.putInt("BuildPriority", buildPriority);
         tag.putString("AutonomyChosenTransitionId", autonomyChosenTransitionId);
         return tag;
     }
@@ -151,6 +153,7 @@ public class TownEraState {
         state.currentMaxUpgradeLevel = tag.contains("CurrentMaxUpgradeLevel") ? tag.getInt("CurrentMaxUpgradeLevel") : 2;
         state.autonomyEnabled = tag.contains("AutonomyEnabled") && tag.getBoolean("AutonomyEnabled");
         state.autoUpgradeEnabled = !tag.contains("AutoUpgradeEnabled") || tag.getBoolean("AutoUpgradeEnabled");
+        state.setBuildPriority(tag.getInt("BuildPriority"));
         state.autonomyChosenTransitionId = tag.getString("AutonomyChosenTransitionId");
         return state;
     }

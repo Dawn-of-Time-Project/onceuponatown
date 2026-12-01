@@ -1,5 +1,7 @@
 package org.dawnoftime.onceuponatown;
 
+import org.dawnoftime.onceuponatown.datapack.FeatureGateDataHandler;
+import org.dawnoftime.onceuponatown.datapack.JobClothesDataHandler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -17,7 +19,7 @@ import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.entity.EntityAttributeCreationEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.event.server.ServerStartingEvent;
+import net.minecraftforge.event.server.ServerAboutToStartEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
@@ -39,8 +41,7 @@ import org.dawnoftime.onceuponatown.datapack.MerchantConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.BuilderConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.BuildingDataHandler;
 import org.dawnoftime.onceuponatown.datapack.LumberjackConfigDataHandler;
-import org.dawnoftime.onceuponatown.datapack.MinerConfigDataHandler;
-import org.dawnoftime.onceuponatown.datapack.ToolsmithConfigDataHandler;
+import org.dawnoftime.onceuponatown.entity.ai.NpcJobRegistry;
 import org.dawnoftime.onceuponatown.datapack.BreederConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.FarmerConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.BuildingListDataHandler;
@@ -62,9 +63,11 @@ import org.dawnoftime.onceuponatown.network.C2SRequestNbtPacket;
 import org.dawnoftime.onceuponatown.network.C2SRequestStockPacket;
 import org.dawnoftime.onceuponatown.network.C2SToggleChatBroadcastPacket;
 import org.dawnoftime.onceuponatown.network.C2SToggleAutoUpgradePacket;
+import org.dawnoftime.onceuponatown.network.C2SCycleBuildPriorityPacket;
 import org.dawnoftime.onceuponatown.network.C2SUpgradeBuildingPacket;
 import org.dawnoftime.onceuponatown.network.C2SClaimMedalPacket;
 import org.dawnoftime.onceuponatown.network.C2SRepairBuildingPacket;
+import org.dawnoftime.onceuponatown.network.C2SDemolishBuildingPacket;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
 import org.dawnoftime.onceuponatown.network.S2CBuildingDefsPacket;
 import org.dawnoftime.onceuponatown.network.S2CBuildingListPacket;
@@ -169,7 +172,7 @@ public class OuatForge {
         modBus.addListener(this::onEntityAttributes);
 
         MinecraftForge.EVENT_BUS.addListener(this::onRegisterCommands);
-        MinecraftForge.EVENT_BUS.addListener(this::onServerStarting);
+        MinecraftForge.EVENT_BUS.addListener(this::onServerAboutToStart);
         MinecraftForge.EVENT_BUS.addListener(this::onServerTick);
         MinecraftForge.EVENT_BUS.addListener(this::onPlayerLoggedIn);
     }
@@ -475,6 +478,17 @@ public class OuatForge {
             },
             Optional.of(NetworkDirection.PLAY_TO_SERVER)
         );
+        CHANNEL.registerMessage(27,
+            C2SCycleBuildPriorityPacket.class,
+            C2SCycleBuildPriorityPacket::encode,
+            C2SCycleBuildPriorityPacket::decode,
+            (msg, ctx) -> {
+                ctx.get().enqueueWork(() ->
+                    C2SCycleBuildPriorityPacket.Handler.handle(msg, ctx.get().getSender()));
+                ctx.get().setPacketHandled(true);
+            },
+            Optional.of(NetworkDirection.PLAY_TO_SERVER)
+        );
         CHANNEL.registerMessage(25,
             C2SClaimMedalPacket.class,
             C2SClaimMedalPacket::encode,
@@ -482,6 +496,17 @@ public class OuatForge {
             (msg, ctx) -> {
                 ctx.get().enqueueWork(() ->
                     C2SClaimMedalPacket.Handler.handle(msg, ctx.get().getSender()));
+                ctx.get().setPacketHandled(true);
+            },
+            Optional.of(NetworkDirection.PLAY_TO_SERVER)
+        );
+        CHANNEL.registerMessage(28,
+            C2SDemolishBuildingPacket.class,
+            C2SDemolishBuildingPacket::encode,
+            C2SDemolishBuildingPacket::decode,
+            (msg, ctx) -> {
+                ctx.get().enqueueWork(() ->
+                    C2SDemolishBuildingPacket.Handler.handle(msg, ctx.get().getSender()));
                 ctx.get().setPacketHandled(true);
             },
             Optional.of(NetworkDirection.PLAY_TO_SERVER)
@@ -507,6 +532,12 @@ public class OuatForge {
     static void wireToggleAutoUpgradePacket() {
         NetworkHelper.sendToggleAutoUpgradePacket = pos ->
             CHANNEL.sendToServer(new C2SToggleAutoUpgradePacket(pos));
+    }
+
+    // Called from OuatForgeClient to wire the build priority cycle packet sender
+    static void wireCycleBuildPriorityPacket() {
+        NetworkHelper.sendCycleBuildPriorityPacket = pos ->
+            CHANNEL.sendToServer(new C2SCycleBuildPriorityPacket(pos));
     }
 
     // Called from OuatForgeClient to wire the buy packet sender
@@ -548,25 +579,18 @@ public class OuatForge {
         TownCommand.register(event.getDispatcher(), event.getBuildContext());
     }
 
-    private void onServerStarting(ServerStartingEvent event) {
+    // Fired before the spawn area is generated, so village detection already knows the datapack buildings.
+    private void onServerAboutToStart(ServerAboutToStartEvent event) {
         ConnectorReader.clearCache();
-        BeekeeperConfigDataHandler.reload(event.getServer());
-        MerchantConfigDataHandler.reload(event.getServer());
-        BuilderConfigDataHandler.reload(event.getServer());
-        BreederConfigDataHandler.reload(event.getServer(), "cowherd");
-        LumberjackConfigDataHandler.reload(event.getServer());
-        MinerConfigDataHandler.reload(event.getServer());
-        ToolsmithConfigDataHandler.reload(event.getServer());
-        BreederConfigDataHandler.reload(event.getServer(), "shepherd");
-        BreederConfigDataHandler.reload(event.getServer(), "swineherd");
-        FarmerConfigDataHandler.reload(event.getServer(), "wheat_farmer");
-        FarmerConfigDataHandler.reload(event.getServer(), "potato_farmer");
+        NpcJobRegistry.reload(event.getServer());
         BuildingDataHandler.reload(event.getServer());
         BuildingListDataHandler.reload(event.getServer());
         EraTransitionDataHandler.reload(event.getServer());
         FoodListDataHandler.reload(event.getServer());
         QuestDataHandler.reload(event.getServer());
         TradePriceDataHandler.reload(event.getServer());
+        JobClothesDataHandler.reload(event.getServer());
+        FeatureGateDataHandler.reload(event.getServer());
     }
 
     private void onServerTick(TickEvent.ServerTickEvent event) {

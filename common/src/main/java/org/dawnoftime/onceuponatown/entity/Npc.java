@@ -28,16 +28,14 @@ import org.dawnoftime.onceuponatown.entity.ai.OuatWalkNodeEvaluator;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.pathfinder.Node;
+import net.minecraft.world.level.pathfinder.Path;
+import org.dawnoftime.onceuponatown.entity.ai.shared.NavListener;
+import org.dawnoftime.onceuponatown.entity.ai.shared.NpcRescue;
 import org.dawnoftime.onceuponatown.entity.ai.shared.OpenDoorGoal;
 import org.dawnoftime.onceuponatown.entity.ai.NpcJob;
 import org.dawnoftime.onceuponatown.entity.ai.NpcJobRegistry;
 import org.dawnoftime.onceuponatown.entity.ai.AbstractNpcJob;
-import org.dawnoftime.onceuponatown.entity.ai.standbased.AbstractStandBasedJob;
-import org.dawnoftime.onceuponatown.entity.ai.beekeeper.BeekeeperJob;
-import org.dawnoftime.onceuponatown.entity.ai.builder.BuilderJob;
-import org.dawnoftime.onceuponatown.entity.ai.farmer.AbstractFarmerJob;
-import org.dawnoftime.onceuponatown.entity.ai.herder.BreederJob;
-import org.dawnoftime.onceuponatown.entity.ai.lumberjack.LumberjackJob;
 import org.dawnoftime.onceuponatown.town.LevelTowns;
 import org.dawnoftime.onceuponatown.town.Town;
 
@@ -46,8 +44,8 @@ public class Npc extends PathfinderMob {
         SynchedEntityData.defineId(Npc.class, EntityDataSerializers.BOOLEAN);
     private static final EntityDataAccessor<Boolean> DATA_IS_EATING =
         SynchedEntityData.defineId(Npc.class, EntityDataSerializers.BOOLEAN);
-    // Tick at which the current eating session started; used to anchor the phase cycle on both sides.
-    private static final EntityDataAccessor<Integer> DATA_EAT_START_TICK =
+    // Position inside the current eating cycle, owned by the server.
+    private static final EntityDataAccessor<Integer> DATA_EAT_PHASE =
         SynchedEntityData.defineId(Npc.class, EntityDataSerializers.INT);
     // Incremented on each block placement; client reads changes to trigger the swing animation.
     private static final EntityDataAccessor<Integer> DATA_BUILD_GENERATION =
@@ -61,16 +59,31 @@ public class Npc extends PathfinderMob {
     public float clientBuildPlacedAtAge = -1000f;
 
     private NpcJob job;
-    private String jobId = "builder";
+    private String jobId = "onceuponatown:builder";
     // Server-side countdown -- cleared to 0 when the reading animation ends.
     private int readingTicksRemaining = 0;
     private int itemPullCooldown = 0;
     // Set to true by the job while the NPC is actively placing blocks, so LookAtPlayerGoal is suppressed.
     private boolean suppressLookAtPlayer = false;
+    private boolean lookingAtPlayer = false;
     // Anchor position of the town this builder belongs to; saved so the builder can self-validate on load.
     private BlockPos townAnchorPos = null;
     // Whether the anchor ownership check has been performed this session.
     private boolean anchorValidated = false;
+    // Navigation order state (see goTo). Transient, never saved.
+    private NavListener navListener = null;
+    private static final org.slf4j.Logger NAV_LOGGER = org.slf4j.LoggerFactory.getLogger(Npc.class);
+    private String lastNavFailure = null;
+    private double navSpeed = 0.6;
+    private boolean navPartial = false;
+    // A partial leg must bring the NPC at least ~3 blocks closer, which guarantees the renewal loop ends.
+    private static final double PARTIAL_LEG_MIN_GAIN_SQ = 9.0;
+    private BlockPos navTarget = null;
+    private double navReach = 0;
+    // Cells already used by a rescue since the last arrival, so a second rescue picks another cell. Never saved.
+    private final java.util.Set<BlockPos> usedRescueCells = new java.util.HashSet<>();
+    // True while a ladder route moves the NPC by velocity; disables gravity. Never saved.
+    private boolean ladderRouteActive = false;
 
     public Npc(EntityType<? extends Npc> type, Level level) {
         super(type, level);
@@ -84,9 +97,9 @@ public class Npc extends PathfinderMob {
         super.defineSynchedData();
         this.entityData.define(DATA_IS_READING, false);
         this.entityData.define(DATA_IS_EATING, false);
-        this.entityData.define(DATA_EAT_START_TICK, 0);
+        this.entityData.define(DATA_EAT_PHASE, 0);
         this.entityData.define(DATA_BUILD_GENERATION, 0);
-        this.entityData.define(DATA_JOB_ID, "builder");
+        this.entityData.define(DATA_JOB_ID, "onceuponatown:builder");
     }
 
     @Override
@@ -98,6 +111,12 @@ public class Npc extends PathfinderMob {
                 this.nodeEvaluator.setCanPassDoors(true);
                 return new PathFinder(this.nodeEvaluator, maxVisitedNodes * 8);
             }
+
+            // Vanilla refuses to compute a path while the mob is off the ground for a tick.
+            @Override
+            protected boolean canUpdatePath() {
+                return true;
+            }
         };
         nav.setCanOpenDoors(true);
         nav.setCanPassDoors(true);
@@ -107,11 +126,17 @@ public class Npc extends PathfinderMob {
     @Override
     protected void registerGoals() {
         this.goalSelector.addGoal(1, new OpenDoorGoal(this));
-        this.goalSelector.addGoal(10, new LookAtPlayerGoal(this, Player.class, 8.0f) {
+        // Probability 1: a nearby player is looked at as long as the job allows it.
+        this.goalSelector.addGoal(10, new LookAtPlayerGoal(this, Player.class, 8.0f, 1.0f) {
             @Override public boolean canUse()         { return !suppressLookAtPlayer && super.canUse(); }
             @Override public boolean canContinueToUse() { return !suppressLookAtPlayer && super.canContinueToUse(); }
+            @Override public void start() { super.start(); lookingAtPlayer = true; }
+            @Override public void stop()  { super.stop();  lookingAtPlayer = false; }
         });
     }
+
+    // True while the look goal is turning the head toward a player. Jobs only look at their work target otherwise.
+    public boolean isLookingAtPlayer() { return lookingAtPlayer; }
 
     @Override
     protected InteractionResult mobInteract(Player player, InteractionHand hand) {
@@ -135,12 +160,18 @@ public class Npc extends PathfinderMob {
                 }
             }
             if (job == null) {
+                // A job without a valid file is ignored: its villager does not stay in the world.
+                if (!NpcJobRegistry.exists(jobId)) {
+                    discard();
+                    return;
+                }
                 job = NpcJobRegistry.create(jobId, this);
                 if (job instanceof AbstractNpcJob abstractJob && level() instanceof ServerLevel sl && townAnchorPos != null) {
                     Town town = LevelTowns.get(sl).getTownAt(townAnchorPos).orElse(null);
                     if (town != null) abstractJob.dispatchOnInit(sl, town);
                 }
             }
+            if (navListener != null) checkNavOrder();
             job.tick();
             if (readingTicksRemaining > 0 && --readingTicksRemaining == 0) {
                 entityData.set(DATA_IS_READING, false);
@@ -158,11 +189,138 @@ public class Npc extends PathfinderMob {
         }
     }
 
+    // Navigation order API. The system orders, the NPC answers through the listener.
+    // reach == 0: exact order (accuracy 0), answers false immediately when no path reaches the cell.
+    // reach > 0: reach order (block placement), answers false only when no path exists.
+    // Later answers (onArrived / onBlocked) are delivered exactly once from tick().
+    public boolean goTo(BlockPos target, double speed, double reach, NavListener listener) {
+        cancelNavOrder();
+        if (reach > 0 && distanceToSqr(Vec3.atCenterOf(target)) <= reach * reach) {
+            usedRescueCells.clear();
+            listener.onArrived();
+            return true;
+        }
+        Path path = getNavigation().createPath(target, reach > 0 ? 1 : 0);
+        if (path == null && NpcRescue.isBoxedIn(this) && NpcRescue.unstick(this, usedRescueCells)) {
+            path = getNavigation().createPath(target, reach > 0 ? 1 : 0);
+        }
+        if (path == null) {
+            lastNavFailure = "no path";
+            logNoPath(target, reach);
+            return false;
+        }
+        boolean partial = false;
+        if (!path.canReach()) {
+            // The pathfinder has a search range: a far target gives a truncated path. Such a leg is renewed
+            // from its end when it brings the NPC clearly closer.
+            Node end = path.getEndNode();
+            double endDistSq = end != null ? end.asBlockPos().distSqr(target) : Double.MAX_VALUE;
+            partial = end != null && path.getNodeCount() > 1 && endDistSq + PARTIAL_LEG_MIN_GAIN_SQ < blockPosition().distSqr(target);
+            // An exact order needs the cell itself. A reach order still walks the path: its end may be within reach.
+            if (!partial && reach <= 0) {
+                lastNavFailure = "path cannot reach the cell, nodes=" + path.getNodeCount()
+                    + " end=" + (end != null ? end.asBlockPos() : "none");
+                return false;
+            }
+        }
+        if (!getNavigation().moveTo(path, speed)) { lastNavFailure = "moveTo refused the path"; return false; }
+        lastNavFailure = null;
+        navListener = listener;
+        navTarget = target;
+        navReach = reach;
+        navSpeed = speed;
+        navPartial = partial;
+        return true;
+    }
+
+    public boolean hasNavOrder() { return navListener != null; }
+
+    // True while this listener owns the current order. False when the order was cancelled or replaced.
+    public boolean isNavOrderedBy(NavListener listener) { return navListener == listener; }
+
+    // Why the last goTo was refused, for diagnostics. Null when the last order was accepted.
+    public String getLastNavFailure() { return lastNavFailure; }
+
+    // Diagnostic: createPath returned null. Vanilla returns null when the mob cannot update its path
+    // (not on ground, not in liquid, not a passenger), or when the pathfinder finds nothing at all.
+    private void logNoPath(BlockPos target, double reach) {
+        BlockPos feet = blockPosition();
+        NAV_LOGGER.warn("[OUAT-NAV] createPath returned null: npc={} job={} pos={} target={} reach={} onGround={} inWater={} passenger={} "
+                + "noPhysics={} feet={} below={} above={} targetState={} navInProgress={} dist={}",
+            getUUID(), jobId, feet, target, reach, onGround(), isInWater(), isPassenger(),
+            noPhysics, level().getBlockState(feet), level().getBlockState(feet.below()), level().getBlockState(feet.above()),
+            level().getBlockState(target), getNavigation().isInProgress(),
+            String.format("%.1f", Math.sqrt(distanceToSqr(Vec3.atCenterOf(target)))));
+    }
+
+    // Diagnostic: names the callers when an order that nobody answered is removed.
+    private void logDroppedOrder(String how) {
+        StackTraceElement[] st = new Throwable().getStackTrace();
+        StringBuilder callers = new StringBuilder();
+        for (int i = 2; i < Math.min(st.length, 8); i++) {
+            String cls = st[i].getClassName();
+            callers.append(cls.substring(cls.lastIndexOf('.') + 1)).append('.').append(st[i].getMethodName())
+                .append(':').append(st[i].getLineNumber()).append(" < ");
+        }
+        NAV_LOGGER.info("[OUAT-NAV] Order {}: npc={} job={} pos={} target={} callers={}",
+            how, getUUID(), jobId, blockPosition(), navTarget, callers);
+    }
+
+    public void cancelNavOrder() {
+        if (navListener != null) {
+            logDroppedOrder("cancelled");
+            navListener = null;
+            getNavigation().stop();
+        }
+    }
+
+    private void checkNavOrder() {
+        NavListener listener = navListener;
+        if (navReach > 0 && distanceToSqr(Vec3.atCenterOf(navTarget)) <= navReach * navReach) {
+            navListener = null;
+            getNavigation().stop();
+            usedRescueCells.clear();
+            listener.onArrived();
+        } else if (getNavigation().isDone()) {
+            if (navPartial && !getNavigation().isStuck()) {
+                // End of a partial leg: order again from here toward the real target.
+                if (!goTo(navTarget, navSpeed, navReach, listener) && !tryRescue(listener)) listener.onBlocked();
+                return;
+            }
+            boolean arrived = navReach <= 0 && !getNavigation().isStuck();
+            if (!arrived) {
+                lastNavFailure = "path ended, stuck=" + getNavigation().isStuck()
+                    + " distToTarget=" + String.format("%.1f", Math.sqrt(distanceToSqr(Vec3.atCenterOf(navTarget))))
+                    + " reach=" + navReach;
+            }
+            navListener = null;
+            if (arrived) {
+                usedRescueCells.clear();
+                listener.onArrived();
+            } else if (!tryRescue(listener)) {
+                listener.onBlocked();
+            }
+        }
+    }
+
+    // Before answering blocked: when the NPC is boxed in, move it out and issue the same order again.
+    private boolean tryRescue(NavListener listener) {
+        BlockPos target = navTarget;
+        if (target == null || !NpcRescue.isBoxedIn(this) || !NpcRescue.unstick(this, usedRescueCells)) return false;
+        return goTo(target, navSpeed, navReach, listener);
+    }
+
+    public void setLadderRouteActive(boolean active) { this.ladderRouteActive = active; }
+
+    @Override
+    public boolean isNoGravity() {
+        return ladderRouteActive || super.isNoGravity();
+    }
+
     @Override
     public void remove(Entity.RemovalReason reason) {
         if (!level().isClientSide) {
-            if (job instanceof BuilderJob builderJob) builderJob.onRemoved();
-            else if (job instanceof AbstractNpcJob npcJob) npcJob.onRemoved();
+            if (job instanceof AbstractNpcJob npcJob) npcJob.onRemoved();
         }
         super.remove(reason);
     }
@@ -238,11 +396,15 @@ public class Npc extends PathfinderMob {
     }
 
     public void setEating(boolean v) {
-        if (v) this.entityData.set(DATA_EAT_START_TICK, this.tickCount);
+        if (!v) this.entityData.set(DATA_EAT_PHASE, 0);
         this.entityData.set(DATA_IS_EATING, v);
     }
     public boolean isEating()      { return this.entityData.get(DATA_IS_EATING); }
-    public int getEatStartTick()   { return this.entityData.get(DATA_EAT_START_TICK); }
+    // Written by the server meal clock, read by the client model. Never computed client-side.
+    public void setEatPhase(int phase) { this.entityData.set(DATA_EAT_PHASE, phase); }
+    public int getEatPhase()       { return this.entityData.get(DATA_EAT_PHASE); }
+
+    public AbstractNpcJob getNpcJob() { return job instanceof AbstractNpcJob a ? a : null; }
 
     // Spawns vanilla item-crumb particles in front of the NPC face (server-side call, broadcast to clients).
     public void triggerEatParticles(net.minecraft.world.item.ItemStack stack) {
@@ -272,30 +434,6 @@ public class Npc extends PathfinderMob {
     }
 
     public void setSuppressLookAtPlayer(boolean suppress) { this.suppressLookAtPlayer = suppress; }
-
-    public BuilderJob getBuilderJob() {
-        return job instanceof BuilderJob bj ? bj : null;
-    }
-
-    public AbstractFarmerJob getFarmerJob() {
-        return job instanceof AbstractFarmerJob fj ? fj : null;
-    }
-
-    public AbstractStandBasedJob getStandBasedJob() {
-        return job instanceof AbstractStandBasedJob sb ? sb : null;
-    }
-
-    public BreederJob getBreederJob() {
-        return job instanceof BreederJob bj ? bj : null;
-    }
-
-    public LumberjackJob getLumberjackJob() {
-        return job instanceof LumberjackJob lj ? lj : null;
-    }
-
-    public BeekeeperJob getBeekeeperJob() {
-        return job instanceof BeekeeperJob bj ? bj : null;
-    }
 
     public boolean isReading() { return entityData.get(DATA_IS_READING); }
     public int getBuildGeneration() { return entityData.get(DATA_BUILD_GENERATION); }

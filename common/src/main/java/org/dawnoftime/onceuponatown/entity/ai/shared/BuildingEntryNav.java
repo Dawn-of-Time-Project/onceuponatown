@@ -6,13 +6,12 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Rotation;
 import org.dawnoftime.onceuponatown.building.schematic.ConnectorReader;
 import org.dawnoftime.onceuponatown.datapack.BuildingDataHandler;
-import org.dawnoftime.onceuponatown.entity.Npc;
 import org.dawnoftime.onceuponatown.town.BuildingDef;
 import org.dawnoftime.onceuponatown.town.PlacedBuilding;
 
 /**
- * Navigates an NPC to the doorstep of a building: Y+1 above the receiver jigsaw (minecraft:empty).
- * Uses exact-nav (no arrival radius).
+ * Resolves the doorstep of a building: Y+1 above the receiver jigsaw (minecraft:empty).
+ * The walk itself is an exact NavOrder issued by the caller.
  *
  * Entry resolution:
  *   NPC-built buildings: entryPos populated at construction time
@@ -52,13 +51,4 @@ public class BuildingEntryNav {
         // Lone buildings (no jigsaw): navigate to structure origin
         return building.worldPos.above();
     }
-
-    private final GoToPosition nav;
-
-    public BuildingEntryNav(Npc npc, BlockPos entryTarget, double speed) {
-        this.nav = new GoToPosition(npc, entryTarget, speed);
-    }
-
-    /** Returns true when the NPC has reached the doorstep. */
-    public boolean tick() { return nav.tick(); }
 }

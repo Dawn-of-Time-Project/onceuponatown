@@ -9,4 +9,6 @@ public interface BuildTask {
     boolean isFailed();
     BlockPos getFinalPlacementPos();
     void saveTo(CompoundTag tag);
+    // Releases any navigation order or ladder route held by the task.
+    default void cancel() {}
 }

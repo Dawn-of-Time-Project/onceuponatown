@@ -4,7 +4,9 @@
   "entry_pool": "onceuponatown:jobs",
   "icon_item": "minecraft:emerald",
   "category": "jobs",
+  "meal_spot": true,
   "weight": 3,
+  "signature": true,
 
   "spawns_npc": "merchant",
   "required_residents": 6,
@@ -21,27 +23,7 @@
       "radius": 4
     },
     {
-      "type": "sell_lumberjack",
-      "associated_block": "minecraft:chest",
-      "radius": 4
-    },
-    {
-      "type": "sell_beekeeper",
-      "associated_block": "minecraft:chest",
-      "radius": 4
-    },
-    {
-      "type": "sell_shepherd",
-      "associated_block": "minecraft:chest",
-      "radius": 4
-    },
-    {
-      "type": "sell_cowherd",
-      "associated_block": "minecraft:chest",
-      "radius": 4
-    },
-    {
-      "type": "sell_swineherd",
+      "type": "sell",
       "associated_block": "minecraft:chest",
       "radius": 4
     }

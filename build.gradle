@@ -1,7 +1,7 @@
 plugins {
     id 'fabric-loom' version '1.9-SNAPSHOT' apply(false)
     id 'net.neoforged.moddev.legacyforge' version '2.0.93' apply(false)
-    id "me.modmuss50.mod-publish-plugin" version "1.1.0" apply(false)
+    id "me.modmuss50.mod-publish-plugin" version "2.2.1" apply(false)
 }
 
 def patchNoteProvider = providers.provider {
@@ -24,6 +24,8 @@ configure([project(":fabric"), project(":forge")]) {
             projectId = "1545001"
             accessToken = providers.environmentVariable("CURSEFORGE_API_KEY")
             minecraftVersions.add(project.property("minecraft_version"))
+            client = true
+            server = true
             changelogType = "markdown"
         }
 

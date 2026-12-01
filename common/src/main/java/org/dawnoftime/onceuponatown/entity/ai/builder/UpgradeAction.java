@@ -15,6 +15,7 @@ import org.dawnoftime.onceuponatown.building.schematic.PlacementStep;
 import org.dawnoftime.onceuponatown.building.schematic.SchematicBlock;
 import org.dawnoftime.onceuponatown.building.schematic.SchematicEntity;
 import org.dawnoftime.onceuponatown.entity.Npc;
+import org.dawnoftime.onceuponatown.town.BuildProgress;
 import org.dawnoftime.onceuponatown.town.BuildingDef;
 import org.dawnoftime.onceuponatown.town.ConnectionPoint;
 import org.dawnoftime.onceuponatown.town.LevelTowns;
@@ -37,6 +38,7 @@ public class UpgradeAction implements BuilderAction {
     private final BuildingDef def;
     private final int fromLevel;
     private final Town town;
+    private final BuildProgress progress;
     // Blocks deeper than the base template the target NBT level extends underground.
     // Shifts the placement origin down so underground galleries land at the correct Y.
     private final int undergroundDepth;
@@ -47,7 +49,9 @@ public class UpgradeAction implements BuilderAction {
     // World-space barrier marker positions from the toNbt template; forwarded to PlacedBuilding.discoverStands().
     private List<BlockPos> pendingMarkerPositions = List.of();
 
-    public UpgradeAction(PlacedBuilding building, BuildingDef def, int fromLevel, Town town, ServerLevel level) {
+    public UpgradeAction(PlacedBuilding building, BuildingDef def, int fromLevel, Town town, ServerLevel level,
+                         BuildProgress progress) {
+        this.progress = progress;
         this.building = building;
         this.def = def;
         this.fromLevel = fromLevel;
@@ -55,7 +59,6 @@ public class UpgradeAction implements BuilderAction {
         this.undergroundDepth = (fromLevel < def.nbtLevels.size())
             ? def.nbtLevels.get(fromLevel).undergroundDepth() : 0;
         this.targetPos = resolveTargetPos(level, building, def, fromLevel);
-        town.addUnderUpgrade(building.worldPos);
     }
 
     private static BlockPos resolveTargetPos(ServerLevel level, PlacedBuilding building, BuildingDef def, int fromLevel) {
@@ -68,6 +71,9 @@ public class UpgradeAction implements BuilderAction {
     public BlockPos getTargetPos() {
         return targetPos;
     }
+
+    @Override
+    public String getDefId() { return def.id; }
 
     @Override
     public BlockPos getOrigin() { return building.worldPos.offset(0, -undergroundDepth, 0); }
@@ -122,12 +128,12 @@ public class UpgradeAction implements BuilderAction {
         // blocks are placed before entities spawn. UUID is randomized in BuildGoal per EntityStep.
         List<SchematicEntity> entityDiff = SchematicDiffer.computeEntityDiff(
             level, fromNbt, toNbt, building.rotation, building.worldPos, undergroundDepth);
-        for (SchematicEntity se : entityDiff) {
+        for (SchematicEntity se : entityDiff.stream().skip(progress.getSpawnedEntities()).toList()) {
             steps.add(new EntityStep(se.worldPos(), se.nbt()));
         }
 
         // On resume, filter steps whose world state already matches the target (already applied).
-        // Symmetric to computeRemainingBlocks() for NewBuildAction. EntitySteps are always re-applied.
+        // Symmetric to computeRemainingBlocks() for NewBuildAction. Spawned entities are skipped above.
         if (skipDiff) {
             steps = steps.stream().filter(step -> {
                 if (step instanceof BlockStep bs) {
@@ -141,8 +147,10 @@ public class UpgradeAction implements BuilderAction {
     }
 
     @Override
+    public void onEntitySpawned() { progress.addSpawnedEntity(); }
+
+    @Override
     public void onComplete(ServerLevel level, Npc npc) {
-        town.removeUnderUpgrade(building.worldPos);
         int newLevel = fromLevel + 1;
 
         if (building.getUpgradeLevel() != fromLevel) {
@@ -164,7 +172,7 @@ public class UpgradeAction implements BuilderAction {
             List<ConnectionPoint> existing = town.getAvailableConnectionPoints();
             for (ConnectionPoint cp : newPoints) {
                 if (existing.stream().noneMatch(e -> e.pos().equals(cp.pos()))) {
-                    town.addFreeConnection(cp);
+                    town.addFreeConnection(cp, building.worldPos);
                 }
             }
 
@@ -176,6 +184,11 @@ public class UpgradeAction implements BuilderAction {
 
     @Override
     public boolean isFailed() { return false; }
+
+    @Override
+    public java.util.Optional<net.minecraft.world.level.levelgen.structure.BoundingBox> getWorkBounds(ServerLevel level) {
+        return java.util.Optional.of(building.bb);
+    }
 
     // State is persisted in Town.activeBuilds by the caller (BuilderJob); no additional data needed here.
     @Override

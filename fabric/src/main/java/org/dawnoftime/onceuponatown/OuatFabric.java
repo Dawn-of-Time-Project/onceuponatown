@@ -1,5 +1,7 @@
 package org.dawnoftime.onceuponatown;
 
+import org.dawnoftime.onceuponatown.datapack.FeatureGateDataHandler;
+import org.dawnoftime.onceuponatown.datapack.JobClothesDataHandler;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -18,8 +20,7 @@ import org.dawnoftime.onceuponatown.datapack.MerchantConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.BuilderConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.BuildingDataHandler;
 import org.dawnoftime.onceuponatown.datapack.LumberjackConfigDataHandler;
-import org.dawnoftime.onceuponatown.datapack.MinerConfigDataHandler;
-import org.dawnoftime.onceuponatown.datapack.ToolsmithConfigDataHandler;
+import org.dawnoftime.onceuponatown.entity.ai.NpcJobRegistry;
 import org.dawnoftime.onceuponatown.datapack.BreederConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.FarmerConfigDataHandler;
 import org.dawnoftime.onceuponatown.datapack.BuildingListDataHandler;
@@ -42,9 +43,11 @@ import org.dawnoftime.onceuponatown.network.C2SRequestNbtPacket;
 import org.dawnoftime.onceuponatown.network.C2SRequestStockPacket;
 import org.dawnoftime.onceuponatown.network.C2SToggleChatBroadcastPacket;
 import org.dawnoftime.onceuponatown.network.C2SToggleAutoUpgradePacket;
+import org.dawnoftime.onceuponatown.network.C2SCycleBuildPriorityPacket;
 import org.dawnoftime.onceuponatown.network.C2SUpgradeBuildingPacket;
 import org.dawnoftime.onceuponatown.network.C2SClaimMedalPacket;
 import org.dawnoftime.onceuponatown.network.C2SRepairBuildingPacket;
+import org.dawnoftime.onceuponatown.network.C2SDemolishBuildingPacket;
 import org.dawnoftime.onceuponatown.network.S2CBuildingDefsPacket;
 import org.dawnoftime.onceuponatown.network.S2CBuildingListPacket;
 import org.dawnoftime.onceuponatown.network.S2CCitizenUpdatePacket;
@@ -89,23 +92,15 @@ public class OuatFabric implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, context, env) ->
             TownCommand.register(dispatcher, context));
         ServerLifecycleEvents.SERVER_STARTING.register(server -> ConnectorReader.clearCache());
-        ServerLifecycleEvents.SERVER_STARTING.register(BeekeeperConfigDataHandler::reload);
-        ServerLifecycleEvents.SERVER_STARTING.register(MerchantConfigDataHandler::reload);
-        ServerLifecycleEvents.SERVER_STARTING.register(BuilderConfigDataHandler::reload);
-        ServerLifecycleEvents.SERVER_STARTING.register(s -> BreederConfigDataHandler.reload(s, "cowherd"));
-        ServerLifecycleEvents.SERVER_STARTING.register(LumberjackConfigDataHandler::reload);
-        ServerLifecycleEvents.SERVER_STARTING.register(MinerConfigDataHandler::reload);
-        ServerLifecycleEvents.SERVER_STARTING.register(ToolsmithConfigDataHandler::reload);
-        ServerLifecycleEvents.SERVER_STARTING.register(s -> BreederConfigDataHandler.reload(s, "shepherd"));
-        ServerLifecycleEvents.SERVER_STARTING.register(s -> BreederConfigDataHandler.reload(s, "swineherd"));
-        ServerLifecycleEvents.SERVER_STARTING.register(s -> FarmerConfigDataHandler.reload(s, "wheat_farmer"));
-        ServerLifecycleEvents.SERVER_STARTING.register(s -> FarmerConfigDataHandler.reload(s, "potato_farmer"));
+        ServerLifecycleEvents.SERVER_STARTING.register(NpcJobRegistry::reload);
         ServerLifecycleEvents.SERVER_STARTING.register(BuildingDataHandler::reload);
         ServerLifecycleEvents.SERVER_STARTING.register(BuildingListDataHandler::reload);
         ServerLifecycleEvents.SERVER_STARTING.register(EraTransitionDataHandler::reload);
         ServerLifecycleEvents.SERVER_STARTING.register(FoodListDataHandler::reload);
         ServerLifecycleEvents.SERVER_STARTING.register(QuestDataHandler::reload);
         ServerLifecycleEvents.SERVER_STARTING.register(TradePriceDataHandler::reload);
+        ServerLifecycleEvents.SERVER_STARTING.register(JobClothesDataHandler::reload);
+        ServerLifecycleEvents.SERVER_STARTING.register(FeatureGateDataHandler::reload);
         ServerTickEvents.END_SERVER_TICK.register(TickScheduler::tick);
         NetworkHelper.sendTownHubPacket = (player, data) -> {
             var buf = PacketByteBufs.create();
@@ -131,6 +126,11 @@ public class OuatFabric implements ModInitializer {
             (server, player, handler, buf, responseSender) -> {
                 C2SRepairBuildingPacket packet = C2SRepairBuildingPacket.decode(buf);
                 server.execute(() -> C2SRepairBuildingPacket.Handler.handle(packet, player));
+            });
+        ServerPlayNetworking.registerGlobalReceiver(C2SDemolishBuildingPacket.ID,
+            (server, player, handler, buf, responseSender) -> {
+                C2SDemolishBuildingPacket packet = C2SDemolishBuildingPacket.decode(buf);
+                server.execute(() -> C2SDemolishBuildingPacket.Handler.handle(packet, player));
             });
         ServerPlayNetworking.registerGlobalReceiver(C2SDepositPacket.ID,
             (server, player, handler, buf, responseSender) -> {
@@ -181,6 +181,11 @@ public class OuatFabric implements ModInitializer {
             (server, player, handler, buf, responseSender) -> {
                 C2SToggleAutoUpgradePacket packet = C2SToggleAutoUpgradePacket.decode(buf);
                 server.execute(() -> C2SToggleAutoUpgradePacket.Handler.handle(packet, player));
+            });
+        ServerPlayNetworking.registerGlobalReceiver(C2SCycleBuildPriorityPacket.ID,
+            (server, player, handler, buf, responseSender) -> {
+                C2SCycleBuildPriorityPacket packet = C2SCycleBuildPriorityPacket.decode(buf);
+                server.execute(() -> C2SCycleBuildPriorityPacket.Handler.handle(packet, player));
             });
         ServerPlayNetworking.registerGlobalReceiver(C2SRequestNbtPacket.ID,
             (server, player, handler, buf, responseSender) -> {

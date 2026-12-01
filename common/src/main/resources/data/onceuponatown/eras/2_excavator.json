@@ -23,7 +23,7 @@
 
   "auto_build_sequence": [{"defId": "grove", "count": 2}, "oven", "lumberjack", {"defId": "stone_breach", "count": 2}],
 
-  "unlocked_building_ids": ["lone_place", "fisherman", "open_mine", "brownfield"],
+  "unlocked_building_ids": ["lone_place", "fisherman", "mine", "brownfield"],
   "auto_upgrade_ids": ["settlement"],
 
   "next_orientation": "excavator"

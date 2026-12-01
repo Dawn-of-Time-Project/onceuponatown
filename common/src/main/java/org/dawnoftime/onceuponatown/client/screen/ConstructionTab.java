@@ -1,5 +1,11 @@
 package org.dawnoftime.onceuponatown.client.screen;
 
+import org.dawnoftime.onceuponatown.client.ClientTownGates;
+import org.dawnoftime.onceuponatown.client.gui.LockOverlay;
+import org.dawnoftime.onceuponatown.town.FeatureGates.Feature;
+import org.dawnoftime.onceuponatown.DisplayNames;
+import org.dawnoftime.onceuponatown.PlayerItems;
+import org.dawnoftime.onceuponatown.client.gui.widgets.DraggableWidget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -20,6 +26,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.dawnoftime.onceuponatown.client.gui.tooltip.BuildingProductionTooltip;
 import org.dawnoftime.onceuponatown.client.gui.widgets.EraProgressDraggableWidget;
+import org.dawnoftime.onceuponatown.client.gui.widgets.InfoPanel;
 import org.dawnoftime.onceuponatown.client.gui.widgets.NbtPreviewWidget;
 import org.dawnoftime.onceuponatown.network.NetworkHelper;
 
@@ -40,6 +47,11 @@ class ConstructionTab {
     private static final ResourceLocation ICONS_TEXTURE =
         new ResourceLocation("onceuponatown", "textures/gui/icons.png");
 
+    // Priority icons in town_construction.png (10x10, u=200): upgrades v=3, constructions v=14, none v=25.
+    private static final int[] PRIORITY_ICON_V = {25, 14, 3};
+    private static final int PRIORITY_BTN_X = 155;
+    private static final int PRIORITY_BTN_Y = 5;
+
     private static final List<String> TRADE_PRICE_ORDER = loadTradePriceOrder();
 
     private static final int PANEL_W            = 176;
@@ -50,7 +62,6 @@ class ConstructionTab {
     private static final int CATALOG_ROWS       = 3;
     private static final int AVAIL_COLS         = 9;
     private static final int CELL               = 18;
-    private static final int COLOR_SLOT_HOVER   = 0x40FFFFFF;
     private static final int COLOR_SLOT_EMPTY   = 0x20FFFFFF;
     private static final int COLOR_UNKNOWN      = 0xFF888888;
     private static final int SLIDER_TRACK_W     = 120;
@@ -67,6 +78,9 @@ class ConstructionTab {
     private List<Component> pendingGridTooltip = null;
     private int pendingGridTooltipX, pendingGridTooltipY;
     private boolean hoveredInfoIcon = false;
+    private boolean showInfoText = false;
+    private int infoScroll = 0;
+    private int infoMaxScroll = 0;
 
     private boolean expandedViewOpen = false;
     private NbtPreviewWidget expandedWidget = null;
@@ -78,7 +92,6 @@ class ConstructionTab {
     // --- Public API ---
 
     boolean isExpandedViewOpen() { return expandedViewOpen; }
-    String getSelectedBuildingId() { return selectedCatalogBuildingId; }
     List<BuildingEntry> getBuildingCatalog() { return buildingCatalog; }
 
     void selectBuilding(String defId, int leftPos, int topPos, List<TownHubTypes.UpgradeBuildingEntry> upgradedBuildings,
@@ -124,9 +137,9 @@ class ConstructionTab {
                     int unlockAtLevel = pt.getInt("UnlockAtLevel");
                     boolean locked    = unlockAtLevel >= 0 && currentLevel < unlockAtLevel;
                     Item item         = BuiltInRegistries.ITEM.get(new ResourceLocation(itemId));
-                    MutableComponent text = Component.literal("x" + amount + " ")
+                    MutableComponent text = Component.literal("")
                         .append(Component.translatable(item.getDescriptionId()))
-                        .append(Component.literal(" / " + seconds + "s"));
+                        .append(Component.literal(" " + amount + "/" + seconds + "s"));
                     if (capacityItems > 0) {
                         text = text.append(Component.literal(" | max " + capacityItems));
                     }
@@ -148,9 +161,9 @@ class ConstructionTab {
                     int unlockAtLevel        = tt.getInt("UnlockAtLevel");
                     boolean locked           = unlockAtLevel >= 0 && currentLevel < unlockAtLevel;
                     Item outputItem          = BuiltInRegistries.ITEM.get(new ResourceLocation(outputId));
-                    MutableComponent text = Component.literal("x" + outputAmount + " ")
+                    MutableComponent text = Component.literal("")
                         .append(Component.translatable(outputItem.getDescriptionId()))
-                        .append(Component.literal(" / " + seconds + "s"));
+                        .append(Component.literal(" " + outputAmount + "/" + seconds + "s"));
                     if (outputCapacityItems > 0) {
                         text = text.append(Component.literal(" | max " + outputCapacityItems));
                     }
@@ -167,8 +180,19 @@ class ConstructionTab {
                 productionRows.add(new BuildingProductionTooltip.Row(new ItemStack(Items.NETHER_STAR),
                     Component.translatable("onceuponatown.tooltip.production_bonus", percent)
                         .withStyle(ChatFormatting.GRAY)));
-                productionCells.add(new ProductionCell(Items.NETHER_STAR, percent, 0, false));
             }
+            List<AddsCell> addsCells = new ArrayList<>();
+            String spawnsJob = dt.getString("SpawnsJob");
+            if (!spawnsJob.isEmpty()) addsCells.add(new AddsCell("job", spawnsJob, 1, 1));
+            int resNow = dt.getInt("ResidentsNow");
+            int resMax = dt.getInt("ResidentsMax");
+            if (resMax > 0) addsCells.add(new AddsCell("residents", "", resNow, resMax));
+            int herdNow = dt.getInt("HerdNow");
+            int herdMax = dt.getInt("HerdMax");
+            if (herdMax > 0) addsCells.add(new AddsCell("herd", "", herdNow, herdMax));
+            int bonusNow = (int) Math.round(dt.getDouble("BonusNow") * 100);
+            int bonusMax = (int) Math.round(dt.getDouble("BonusMax") * 100);
+            if (bonusMax > 0) addsCells.add(new AddsCell("bonus", "", bonusNow, bonusMax));
             int residents = dt.getInt("Residents");
             if (residents > 0) {
                 productionRows.add(new BuildingProductionTooltip.Row(null,
@@ -218,7 +242,7 @@ class ConstructionTab {
             buildingCatalog.add(new BuildingEntry(id, category, iconItem, cost, playerCost, productionRows,
                 productionCells, requiredResidents, requiredBuildings,
                 productionBonus, maxResidents, nextEra,
-                nbtPath, hasBuilt, nbtLevels, builtCount, weight));
+                nbtPath, hasBuilt, nbtLevels, builtCount, weight, addsCells));
         });
         // Do NOT rebuild visible catalog here; TownHubScreen calls tickEraPathChange after
     }
@@ -251,7 +275,7 @@ class ConstructionTab {
         // Zone C: queue row
         for (int col = 0; col < QUEUE_COLS; col++) {
             int sx = leftPos + QUEUE_GRID_X + col * CELL;
-            int sy = topPos + QUEUE_GRID_Y + CELL - 4;
+            int sy = topPos + QUEUE_GRID_Y + CELL - 8;
 
             if (col < ctx.constructionQueue().size()) {
                 ClientQueueEntry qe = ctx.constructionQueue().get(col);
@@ -263,14 +287,24 @@ class ConstructionTab {
                     g.pose().pushPose();
                     g.pose().translate(0, 0, 300);
                     String badge = "UP";
-                    g.drawString(ctx.font(), badge, sx + CELL - 2 - ctx.font().width(badge) - 1, sy + CELL - 10, 0xFFFFFFFF, true);
+                    g.pose().scale(0.5f, 0.5f, 1.0f);
+                    g.drawString(ctx.font(), badge, (sx + CELL - 3) * 2 - ctx.font().width(badge), (sy + CELL - 8) * 2, 0xFFFFFF, true);
                     g.pose().popPose();
                 }
                 if (qe.isRepair()) {
                     g.pose().pushPose();
                     g.pose().translate(0, 0, 300);
                     String badge = "FIX";
-                    g.drawString(ctx.font(), badge, sx + CELL - 2 - ctx.font().width(badge) - 1, sy + CELL - 10, 0xFFFFFFFF, true);
+                    g.pose().scale(0.5f, 0.5f, 1.0f);
+                    g.drawString(ctx.font(), badge, (sx + CELL - 3) * 2 - ctx.font().width(badge), (sy + CELL - 8) * 2, 0xFFFFFF, true);
+                    g.pose().popPose();
+                }
+                if (qe.isDemolition()) {
+                    g.pose().pushPose();
+                    g.pose().translate(0, 0, 300);
+                    String badge = "DEL";
+                    g.pose().scale(0.5f, 0.5f, 1.0f);
+                    g.drawString(ctx.font(), badge, (sx + CELL - 3) * 2 - ctx.font().width(badge), (sy + CELL - 8) * 2, 0xFFFFFF, true);
                     g.pose().popPose();
                 }
                 if (qe.locked()) {
@@ -284,7 +318,7 @@ class ConstructionTab {
                     g.pose().translate(0, 0, 500);
                     RenderSystem.enableBlend();
                     RenderSystem.defaultBlendFunc();
-                    g.blit(TEXTURE_CONSTRUCTION, sx + 4, sy - 6, 8, 6, 177f, 68f, 8, 6, 256, 256);
+                    g.blit(TEXTURE_CONSTRUCTION, sx + 4, sy + CELL - 3, 8, 6, 177f, 74f, 8, -6, 256, 256);
                     g.pose().popPose();
                 }
             } else {
@@ -292,13 +326,21 @@ class ConstructionTab {
             }
 
             if (mx >= sx && mx < sx + CELL && my >= sy && my < sy + CELL) {
-                g.fill(sx, sy, sx + CELL, sy + CELL, COLOR_SLOT_HOVER);
+                g.fill(sx, sy, sx + CELL, sy + CELL, DraggableWidget.HOVER_COLOR);
                 hoveredQueueSlot = col;
             }
         }
 
         // Zone B: building info panel
         renderConstructionInfoPanel(g, leftPos, topPos, mx, my, ctx);
+
+        // Build priority button (top-right corner, same spot as the toggles of the other tabs)
+        int prioX = leftPos + PRIORITY_BTN_X;
+        int prioY = topPos + PRIORITY_BTN_Y;
+        int prioIdx = Math.max(0, Math.min(2, ctx.buildPriority()));
+        g.blit(TEXTURE_CONSTRUCTION, prioX, prioY, 200, PRIORITY_ICON_V[prioIdx], 10, 10);
+        if (ClientTownGates.isLocked(Feature.BUILD_PRIORITY)) LockOverlay.padlock(g, prioX, prioY, 10, 10);
+        else if (isOverPriorityButton(mx, my, leftPos, topPos)) g.fill(prioX, prioY, prioX + 10, prioY + 10, DraggableWidget.HOVER_COLOR);
 
         // Zone A: catalog grid
         int visibleStart = catalogScrollOffset * AVAIL_COLS;
@@ -354,7 +396,7 @@ class ConstructionTab {
                 }
 
                 if (mx >= sx && mx < sx + CELL && my >= sy && my < sy + CELL) {
-                    g.fill(sx, sy, sx + CELL, sy + CELL, COLOR_SLOT_HOVER);
+                    g.fill(sx, sy, sx + CELL, sy + CELL, DraggableWidget.HOVER_COLOR);
                     hoveredCatalogSlot = visibleStart + row * AVAIL_COLS + col;
                 }
             }
@@ -366,7 +408,7 @@ class ConstructionTab {
             String scrollText = (catalogScrollOffset + 1) + "/" + (totalRows - CATALOG_ROWS + 1);
             int scrollY = topPos + 208 - ctx.font().lineHeight - 2;
             g.drawString(ctx.font(), scrollText, leftPos + QUEUE_GRID_X + AVAIL_COLS * CELL - ctx.font().width(scrollText),
-                scrollY, 0xFF404040, false);
+                scrollY, 0xFFFFFFFF, true);
         }
     }
 
@@ -409,34 +451,50 @@ class ConstructionTab {
 
         String label = Component.translatable("onceuponatown.catalog.space_remaining").getString()
                 + " : " + ctx.currentWeight() + "/" + ctx.maxWeight();
-        g.drawString(ctx.font(), label, leftPos + QUEUE_GRID_X, barY - ctx.font().lineHeight - 2, 0xFF404040, false);
+        g.drawString(ctx.font(), label, leftPos + QUEUE_GRID_X, barY - ctx.font().lineHeight - 2, 0xFFFFFFFF, true);
     }
 
     void renderTooltips(GuiGraphics g, int leftPos, int topPos, int mx, int my, TownHubTabContext ctx) {
+        if (isOverPriorityButton(mx, my, leftPos, topPos)) {
+            String suffix = switch (ctx.buildPriority()) {
+                case 1 -> "constructions";
+                case 2 -> "upgrades";
+                default -> "free";
+            };
+            Component stateLabel = Component.translatable("onceuponatown.ui.build_priority.tooltip." + suffix)
+                .withStyle(ctx.buildPriority() == 0 ? ChatFormatting.GRAY : ChatFormatting.GREEN);
+            g.renderComponentTooltip(ctx.font(), LockOverlay.withReason(List.of(
+                Component.translatable("onceuponatown.ui.build_priority.tooltip"),
+                stateLabel
+            ), ClientTownGates.lock(Feature.BUILD_PRIORITY)), mx, my);
+            return;
+        }
         if (hoveredQueueSlot >= 0 && hoveredQueueSlot < ctx.constructionQueue().size()) {
             ClientQueueEntry qe = ctx.constructionQueue().get(hoveredQueueSlot);
             List<Component> lines = new ArrayList<>();
             if (qe.isUpgrade()) {
-                lines.add(Component.literal("Upgrade: " + TownHubTypes.formatId(qe.defId())));
+                lines.add(Component.literal("Upgrade: ").append(DisplayNames.building(qe.defId())));
+            } else if (qe.isDemolition()) {
+                lines.add(Component.literal("Demolition: ").append(DisplayNames.building(qe.defId())));
             } else if (qe.isRepair()) {
-                lines.add(Component.literal("Repair: " + TownHubTypes.formatId(qe.defId())));
+                lines.add(Component.literal("Repair: ").append(DisplayNames.building(qe.defId())));
             } else {
-                lines.add(Component.literal(TownHubTypes.formatId(qe.defId())));
+                lines.add(DisplayNames.building(qe.defId()));
             }
             if (qe.locked()) {
-                lines.add(Component.literal("Village-locked").withStyle(s -> s.withColor(0xFFAA00)));
-            } else {
+                lines.add(Component.translatable("onceuponatown.ui.construction.village_locked").withStyle(s -> s.withColor(DraggableWidget.TOOLTIP_GRAY)));
+            } else if (!qe.started()) {
                 lines.add(Component.literal("Shift + Right-click to remove").withStyle(s -> s.withColor(0x888888)));
             }
             g.renderComponentTooltip(ctx.font(), lines, mx, my);
         } else if (hoveredCatalogSlot >= 0 && hoveredCatalogSlot < visibleCatalog.size()) {
             BuildingEntry entry = visibleCatalog.get(hoveredCatalogSlot);
             List<Component> lines = new ArrayList<>();
-            lines.add(Component.literal(TownHubTypes.formatId(entry.id())));
+            lines.add(DisplayNames.building(entry.id()));
             int catColor = TownHubTypes.categoryColor(entry.category()) & 0x00FFFFFF;
             lines.add(Component.literal(TownHubTypes.formatId(entry.category())).withStyle(s -> s.withColor(catColor)));
             if (entry.nextEra()) {
-                lines.add(Component.literal("Unlocks at next era").withStyle(s -> s.withColor(0xAAAAAA)));
+                lines.add(Component.translatable("onceuponatown.ui.construction.next_era").withStyle(s -> s.withColor(0xAAAAAA)));
                 g.renderComponentTooltip(ctx.font(), lines, mx, my);
                 return;
             }
@@ -454,13 +512,7 @@ class ConstructionTab {
                 var mc = Minecraft.getInstance();
                 for (CostEntry ce : entry.playerCost()) {
                     Item pcItem = BuiltInRegistries.ITEM.get(new ResourceLocation(ce.itemId()));
-                    int have = 0;
-                    if (mc.player != null) {
-                        for (int i = 0; i < mc.player.getInventory().getContainerSize(); i++) {
-                            ItemStack s = mc.player.getInventory().getItem(i);
-                            if (!s.isEmpty() && s.is(pcItem)) have += s.getCount();
-                        }
-                    }
+                    int have = mc.player != null ? PlayerItems.count(mc.player, pcItem) : 0;
                     boolean ok = have >= ce.amount();
                     int color = ok ? 0x55FF55 : 0xFF5555;
                     String itemName = ce.itemId().contains(":")
@@ -476,7 +528,7 @@ class ConstructionTab {
             }
             for (ReqBuildingEntry req : entry.requiredBuildings()) {
                 boolean met = req.have() >= req.required();
-                lines.add(Component.literal(req.have() + "/" + req.required() + " " + TownHubTypes.formatId(req.defId()))
+                lines.add(Component.literal(req.have() + "/" + req.required() + " ").append(DisplayNames.building(req.defId()))
                     .withStyle(s -> s.withColor(met ? 0x55FF55 : 0xFF5555)));
             }
             int wCost = entry.weight();
@@ -487,13 +539,11 @@ class ConstructionTab {
         } else if (pendingGridTooltip != null) {
             g.renderComponentTooltip(ctx.font(), pendingGridTooltip, pendingGridTooltipX, pendingGridTooltipY);
         } else if (hoveredInfoIcon && selectedCatalogBuildingId != null) {
-            String descKey = "onceuponatown.building." + selectedCatalogBuildingId + ".description";
-            String raw = Language.getInstance().getOrDefault(descKey);
-            List<Component> lines = new ArrayList<>();
-            for (String line : raw.split("\n")) {
-                lines.add(Component.literal(line));
-            }
-            g.renderComponentTooltip(ctx.font(), lines, mx, my);
+            g.renderComponentTooltip(ctx.font(), List.of(
+                Component.translatable(showInfoText
+                    ? "onceuponatown.ui.building_info.tooltip.back"
+                    : "onceuponatown.ui.building_info.tooltip")
+            ), mx, my);
         }
     }
 
@@ -536,6 +586,13 @@ class ConstructionTab {
             if (button == 0) handleExpandedViewClick(mX, mY, screenW, ctx);
             return true;
         }
+        // Build priority button cycles free -> constructions first -> upgrades first
+        if (button == 0 && isOverPriorityButton(mX, mY, leftPos, topPos)) {
+            if (!ClientTownGates.isLocked(Feature.BUILD_PRIORITY)) {
+                NetworkHelper.sendCycleBuildPriorityPacket.accept(ctx.anchorPos());
+            }
+            return true;
+        }
         // Queue slot: shift + right-click removes
         if (button == 1 && Screen.hasShiftDown() && hoveredQueueSlot >= 0
                 && hoveredQueueSlot < ctx.constructionQueue().size()
@@ -543,20 +600,34 @@ class ConstructionTab {
             NetworkHelper.sendRemoveQueuedBuildingPacket.accept(ctx.anchorPos(), hoveredQueueSlot);
             return true;
         }
+        // Info button: swaps the preview zone between the 3D view and the description text
+        if (button == 0 && selectedCatalogBuildingId != null && hasInfoText(selectedCatalogBuildingId)) {
+            int iconX = leftPos + 9;
+            int iconY = topPos + 114;
+            if (mX >= iconX && mX < iconX + 8 && mY >= iconY && mY < iconY + 8) {
+                showInfoText = !showInfoText;
+                infoScroll = 0;
+                return true;
+            }
+        }
         // Expand button: opens fullscreen NBT view for selected building
-        if (button == 0 && selectedCatalogBuildingId != null && constructionPreview != null) {
-            int expBtnX = leftPos + 64;
-            int expBtnY = topPos + 110;
+        if (button == 0 && !showInfoText && selectedCatalogBuildingId != null && constructionPreview != null) {
+            int expBtnX = leftPos + 63;
+            int expBtnY = topPos + 109;
             if (mX >= expBtnX && mX < expBtnX + 16 && mY >= expBtnY && mY < expBtnY + 16) {
                 openExpandedView(screenW, screenH, ctx);
                 return true;
             }
         }
         // Construction preview: forward clicks so drag-to-rotate works
-        if (constructionPreview != null && constructionPreview.mouseClicked(mX, mY, button)) return true;
+        if (!showInfoText && constructionPreview != null && constructionPreview.mouseClicked(mX, mY, button)) return true;
         // Catalog slot: left-click selects and populates Zone B
         if (button == 0 && hoveredCatalogSlot >= 0 && hoveredCatalogSlot < visibleCatalog.size()) {
             BuildingEntry catalogEntry = visibleCatalog.get(hoveredCatalogSlot);
+            if (!catalogEntry.id().equals(selectedCatalogBuildingId)) {
+                showInfoText = false;
+                infoScroll = 0;
+            }
             selectedCatalogBuildingId = catalogEntry.id();
             updateConstructionPreview(catalogEntry, leftPos, topPos, ctx.upgradedBuildings(), ctx.anchorPos());
             return true;
@@ -568,9 +639,7 @@ class ConstructionTab {
             int btnY = topPos + 126;
             if (mX >= btnX && mX < btnX + btnW && mY >= btnY && mY < btnY + 11) {
                 BuildingEntry sel = selectedCatalogBuildingId != null ? findCatalogEntry(selectedCatalogBuildingId) : null;
-                if (sel != null && !("town_center".equals(sel.category()) && sel.hasBuilt())
-                        && isAffordable(sel, ctx.currentWeight(), ctx.maxWeight(), ctx.stockSnapshot())
-                        && meetsPrerequisites(sel, ctx.activeResidents())) {
+                if (canConstruct(sel, ctx)) {
                     NetworkHelper.sendQueueBuildingPacket.accept(ctx.anchorPos(), sel.id());
                 }
                 return true;
@@ -599,7 +668,7 @@ class ConstructionTab {
             if (expandedWidget != null) expandedWidget.mouseDragged(mX, mY, button, dX, dY);
             return true;
         }
-        if (constructionPreview != null) return constructionPreview.mouseDragged(mX, mY, button, dX, dY);
+        if (!showInfoText && constructionPreview != null) return constructionPreview.mouseDragged(mX, mY, button, dX, dY);
         return true;
     }
 
@@ -612,7 +681,7 @@ class ConstructionTab {
             if (expandedWidget != null) expandedWidget.mouseReleased(mX, mY, button);
             return true;
         }
-        if (constructionPreview != null && constructionPreview.mouseReleased(mX, mY, button)) return true;
+        if (!showInfoText && constructionPreview != null && constructionPreview.mouseReleased(mX, mY, button)) return true;
         return true;
     }
 
@@ -621,7 +690,11 @@ class ConstructionTab {
             expandedWidget.mouseScrolled(mX, mY, delta);
             return true;
         }
-        if (constructionPreview != null && constructionPreview.mouseScrolled(mX, mY, delta)) return true;
+        if (showInfoText && infoZoneHit(mX, mY)) {
+            infoScroll = Math.max(0, Math.min(infoMaxScroll, infoScroll - (int) Math.signum(delta) * 9));
+            return true;
+        }
+        if (!showInfoText && constructionPreview != null && constructionPreview.mouseScrolled(mX, mY, delta)) return true;
         int totalRows = (visibleCatalog.size() + AVAIL_COLS - 1) / AVAIL_COLS;
         int maxOffset = Math.max(0, totalRows - CATALOG_ROWS);
         catalogScrollOffset = Math.max(0, Math.min(maxOffset, catalogScrollOffset - (int) Math.signum(delta)));
@@ -639,6 +712,12 @@ class ConstructionTab {
     }
 
     // --- Private ---
+
+    private static boolean isOverPriorityButton(double mx, double my, int leftPos, int topPos) {
+        int x = leftPos + PRIORITY_BTN_X;
+        int y = topPos + PRIORITY_BTN_Y;
+        return mx >= x && mx < x + 10 && my >= y && my < y + 10;
+    }
 
     private void rebuildVisibleCatalog(String selectedPath,
                                        List<EraProgressDraggableWidget.EraPathOption> transitions) {
@@ -673,12 +752,19 @@ class ConstructionTab {
                                              int mx, int my, TownHubTabContext ctx) {
         BuildingEntry sel = selectedCatalogBuildingId != null ? findCatalogEntry(selectedCatalogBuildingId) : null;
 
-        if (sel != null) {
-            g.drawString(ctx.font(), "Preview", leftPos + 8,  topPos + 44, 0x404040, false);
-            g.drawString(ctx.font(), "Produces", leftPos + 80, topPos + 44, 0x404040, false);
+        g.drawString(ctx.font(), "Preview", leftPos + 8,  topPos + 42, 0xFFFFFFFF, true);
+        g.drawString(ctx.font(), Component.translatable("onceuponatown.tooltip.adds").getString(), leftPos + 80, topPos + 42, 0xFFFFFFFF, true);
 
-            // 3D NBT preview fills the left zone
-            if (constructionPreview != null) {
+        if (sel != null) {
+
+            infoZoneX = leftPos + 8;
+            infoZoneY = topPos + 44;
+            boolean textMode = showInfoText && hasInfoText(sel.id());
+
+            // 3D NBT preview fills the left zone, or the description text when toggled
+            if (textMode) {
+                renderInfoText(g, sel.id(), ctx.font());
+            } else if (constructionPreview != null) {
                 constructionPreview.render(g, mx, my, 0f);
             }
 
@@ -696,13 +782,13 @@ class ConstructionTab {
                     int cy = rowYs[row];
                     boolean hover = mx >= cx && mx < cx + 16 && my >= cy && my < cy + 16;
                     if (hover) {
-                        g.fill(cx, cy, cx + 16, cy + 16, 0x40FFFFFF);
+                        g.fill(cx, cy, cx + 16, cy + 16, DraggableWidget.HOVER_COLOR);
                         List<Component> tip = new ArrayList<>();
                         tip.add(cell.item().getDefaultInstance().getHoverName().copy()
                             .withStyle(s -> s.withColor(0xFFFFFFFF)));
                         if (cell.seconds() > 0) {
-                            tip.add(Component.literal(cell.amount() + " / " + cell.seconds() + "s")
-                                .withStyle(ChatFormatting.DARK_GRAY));
+                            tip.add(Component.literal(cell.amount() + "/" + cell.seconds() + "s")
+                                .withStyle(ChatFormatting.GRAY));
                         }
                         pendingGridTooltip = tip;
                         pendingGridTooltipX = mx;
@@ -719,6 +805,44 @@ class ConstructionTab {
                     }
                 }
             }
+
+            // "Adds" slots follow the production cells
+            List<AddsCell> adds = sel.addsCells();
+            for (int k = 0; k < adds.size(); k++) {
+                int slot = cells.size() + k;
+                if (slot >= 20) break;
+                AddsCell ac = adds.get(k);
+                int cx = colXs[slot % 5];
+                int cy = rowYs[slot / 5];
+                boolean hover = mx >= cx && mx < cx + 16 && my >= cy && my < cy + 16;
+                if (hover) {
+                    g.fill(cx, cy, cx + 16, cy + 16, DraggableWidget.HOVER_COLOR);
+                    pendingGridTooltip = buildAddsTooltip(ac);
+                    pendingGridTooltipX = mx;
+                    pendingGridTooltipY = my;
+                }
+                int badge = ac.now();
+                if ("bonus".equals(ac.kind())) {
+                    g.renderFakeItem(new ItemStack(Items.NETHER_STAR), cx, cy);
+                } else {
+                    float[] uv = switch (ac.kind()) {
+                        case "residents" -> new float[]{16f, 64f};
+                        case "herd"      -> new float[]{0f, 64f};
+                        default          -> InfoPanel.jobIconUV(ac.id());
+                    };
+                    RenderSystem.enableBlend();
+                    RenderSystem.defaultBlendFunc();
+                    g.blit(ICONS_TEXTURE, cx, cy, 16, 16, uv[0], uv[1], 16, 16, 128, 128);
+                    RenderSystem.disableBlend();
+                }
+                if (!"job".equals(ac.kind()) && badge > 0) {
+                    String txt = String.valueOf(badge);
+                    g.pose().pushPose();
+                    g.pose().translate(0, 0, 200);
+                    g.drawString(ctx.font(), txt, cx + 17 - ctx.font().width(txt), cy + 9, 0xFFFFFFFF, true);
+                    g.pose().popPose();
+                }
+            }
         }
 
         // Construct button
@@ -726,45 +850,93 @@ class ConstructionTab {
         int btnX = leftPos + QUEUE_GRID_X + (AVAIL_COLS * CELL) - 2 - btnW + 1;
         int btnY = topPos + 127;
         int btnH = 10;
-        boolean canConstruct = sel != null && !sel.nextEra()
-            && !("town_center".equals(sel.category()) && sel.hasBuilt())
-            && isAffordable(sel, ctx.currentWeight(), ctx.maxWeight(), ctx.stockSnapshot())
-            && meetsPrerequisites(sel, ctx.activeResidents());
+        boolean canConstruct = canConstruct(sel, ctx);
         boolean btnHover = canConstruct && mx >= btnX && mx < btnX + btnW && my >= btnY && my < btnY + btnH;
         String btnText = "Build";
         if (canConstruct) {
             g.blit(TEXTURE_CONSTRUCTION, btnX, btnY, btnW, btnH, 177f, 45f, btnW, btnH, 256, 256);
-            if (btnHover) g.fill(btnX, btnY, btnX + btnW, btnY + btnH, 0x30FFFFFF);
-            g.drawString(ctx.font(), btnText, btnX + (btnW - ctx.font().width(btnText)) / 2, btnY + 1, 0xFFFFFFFF, false);
+            if (btnHover) g.fill(btnX, btnY, btnX + btnW, btnY + btnH, DraggableWidget.HOVER_COLOR);
+            g.drawString(ctx.font(), btnText, btnX + (btnW - ctx.font().width(btnText)) / 2, btnY + 1, 0xFFFFFFFF, true);
         } else {
             g.blit(TEXTURE_CONSTRUCTION, btnX, btnY, btnW, btnH, 177f, 56f, btnW, btnH, 256, 256);
-            g.drawString(ctx.font(), btnText, btnX + (btnW - ctx.font().width(btnText)) / 2, btnY + 1, 0xFFFFFFFF, false);
+            g.drawString(ctx.font(), btnText, btnX + (btnW - ctx.font().width(btnText)) / 2, btnY + 1, 0xFFFFFFFF, true);
         }
 
         // Expand button: bottom-right corner of the NBT preview zone
-        if (sel != null && constructionPreview != null) {
-            int expBtnX = leftPos + 64;
-            int expBtnY = topPos + 110;
+        if (sel != null && constructionPreview != null && !showInfoText) {
+            int expBtnX = leftPos + 63;
+            int expBtnY = topPos + 109;
             boolean expHover = mx >= expBtnX && mx < expBtnX + 16 && my >= expBtnY && my < expBtnY + 16;
-            if (expHover) g.fill(expBtnX, expBtnY, expBtnX + 16, expBtnY + 16, 0x30FFFFFF);
+            g.pose().pushPose();
+            g.pose().translate(0, 0, 200);
+            if (expHover) g.fill(expBtnX, expBtnY, expBtnX + 16, expBtnY + 16, DraggableWidget.HOVER_COLOR);
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
             g.blit(TEXTURE_CONSTRUCTION, expBtnX, expBtnY, 16, 16, 177f, 1f, 16, 16, 256, 256);
+            g.pose().popPose();
         }
 
-        // Info icon: top-left of preview zone, 2px padding from border
+        // Info icon: bottom-left of preview zone, 2px padding from border
         if (sel != null) {
-            String descKey = "onceuponatown.building." + sel.id() + ".description";
-            if (Language.getInstance().has(descKey)) {
-                int iconX = leftPos + 10;
-                int iconY = topPos + 56;
+            if (hasInfoText(sel.id())) {
+                int iconX = leftPos + 9;
+                int iconY = topPos + 114;
                 hoveredInfoIcon = mx >= iconX && mx < iconX + 8 && my >= iconY && my < iconY + 8;
-                if (hoveredInfoIcon) g.fill(iconX, iconY, iconX + 8, iconY + 8, 0x30FFFFFF);
+                g.pose().pushPose();
+                g.pose().translate(0, 0, 200);
                 RenderSystem.enableBlend();
                 RenderSystem.defaultBlendFunc();
                 g.blit(ICONS_TEXTURE, iconX, iconY, 8, 8, 20f, 36f, 8, 8, 128, 128);
+                if (hoveredInfoIcon) g.fill(iconX, iconY, iconX + 8, iconY + 8, DraggableWidget.HOVER_COLOR);
+                g.pose().popPose();
             }
         }
+    }
+
+    private int infoZoneX = 0;
+    private int infoZoneY = 0;
+
+    private static boolean hasInfoText(String defId) {
+        return Language.getInstance().has(DisplayNames.buildingDescriptionKey(defId));
+    }
+
+    private boolean infoZoneHit(double mX, double mY) {
+        return mX >= infoZoneX && mX < infoZoneX + 76 && mY >= infoZoneY && mY < infoZoneY + 82;
+    }
+
+    private void renderInfoText(GuiGraphics g, String defId, Font font) {
+        String raw = Language.getInstance().getOrDefault(DisplayNames.buildingDescriptionKey(defId));
+        List<net.minecraft.util.FormattedCharSequence> lines = font.split(Component.literal(raw), 66);
+        int clipTop = infoZoneY + 11;
+        int clipBottom = infoZoneY + 80;
+        int visibleH = clipBottom - clipTop;
+        int contentH = lines.size() * font.lineHeight;
+        infoMaxScroll = Math.max(0, contentH - visibleH);
+        infoScroll = Math.min(infoScroll, infoMaxScroll);
+        g.enableScissor(infoZoneX - 1, clipTop, infoZoneX + 71, clipBottom);
+        int y = clipTop - infoScroll;
+        for (net.minecraft.util.FormattedCharSequence line : lines) {
+            g.drawString(font, line, infoZoneX + 1, y, 0xFFFFFFFF, true);
+            y += font.lineHeight;
+        }
+        g.disableScissor();
+    }
+
+    private static List<Component> buildAddsTooltip(AddsCell ac) {
+        List<Component> tip = new ArrayList<>();
+        int white = 0xFFFFFFFF;
+        switch (ac.kind()) {
+            case "job" -> addsTooltipLines(tip, DisplayNames.job(ac.id()), ac, "");
+            case "residents" -> addsTooltipLines(tip, Component.translatable("onceuponatown.tooltip.adds_residents"), ac, "");
+            case "herd" -> addsTooltipLines(tip, Component.translatable("onceuponatown.tooltip.adds_herd"), ac, "");
+            default -> addsTooltipLines(tip, Component.translatable("onceuponatown.tooltip.adds_production"), ac, "%");
+        }
+        return tip;
+    }
+
+    private static void addsTooltipLines(List<Component> tip, MutableComponent title, AddsCell ac, String suffix) {
+        tip.add(title.withStyle(s -> s.withColor(0xFFFFFFFF)));
+        tip.add(Component.literal(ac.now() + "/" + ac.max() + suffix).withStyle(ChatFormatting.GRAY));
     }
 
     private void updateConstructionPreview(BuildingEntry entry, int leftPos, int topPos,
@@ -795,6 +967,14 @@ class ConstructionTab {
         return null;
     }
 
+    // Shared by the Build button rendering and its click, so a greyed out button never does anything.
+    private boolean canConstruct(BuildingEntry sel, TownHubTabContext ctx) {
+        return sel != null && !sel.nextEra()
+            && !("town_center".equals(sel.category()) && sel.hasBuilt())
+            && isAffordable(sel, ctx.currentWeight(), ctx.maxWeight(), ctx.stockSnapshot())
+            && meetsPrerequisites(sel, ctx.activeResidents());
+    }
+
     private boolean meetsPrerequisites(BuildingEntry entry, int activeResidents) {
         if (entry.requiredResidents() > 0 && activeResidents < entry.requiredResidents()) return false;
         for (ReqBuildingEntry req : entry.requiredBuildings()) {
@@ -813,12 +993,7 @@ class ConstructionTab {
             if (mc.player != null) {
                 for (CostEntry ce : entry.playerCost()) {
                     Item item = BuiltInRegistries.ITEM.get(new ResourceLocation(ce.itemId()));
-                    int have = 0;
-                    for (int i = 0; i < mc.player.getInventory().getContainerSize(); i++) {
-                        ItemStack s = mc.player.getInventory().getItem(i);
-                        if (!s.isEmpty() && s.is(item)) have += s.getCount();
-                    }
-                    if (have < ce.amount()) return false;
+                    if (PlayerItems.count(mc.player, item) < ce.amount()) return false;
                 }
             }
         }
